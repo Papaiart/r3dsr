@@ -369,8 +369,8 @@ static struct {
     int show_panel, tour, normal_maps, shadows, particles, translucency, animate, lantern, moonlight, mipmaps, fog;
     int threads, vsync;
     float ambient, shadow_darkness, fov_degrees, time_scale, fog_distance;
-    int wireframe, edge_aa;
-} settings = { 2, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0.13f, 0.5f, 65.0f, 1.0f, 26.0f, 0, 1 };
+    int wireframe, edge_aa, bilinear;
+} settings = { 2, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0.13f, 0.5f, 65.0f, 1.0f, 26.0f, 0, 1, 0 };
 
 static struct { r3_vec3 eye; float yaw, pitch; } camera;
 
@@ -432,15 +432,17 @@ static void tour_camera(float t)
 static int triangles_drawn;
 
 
-/* Mipmaps off means 0 levels: the renderer then reads the base level everywhere, as without mipmaps. */
-static void apply_mipmaps(int on)
+/* Mipmaps off means 0 levels: the renderer then reads the base level everywhere, as without mipmaps. Bilinear
+   filtering is a flag on each texture; the grate has alpha, so it stays nearest either way. */
+static void apply_texture_settings(int mipmaps, int bilinear)
 {
     surface *all[] = { &bricks, &tiles, &stone, &grate, &wood, &metal };
     for (int i = 0; i < (int)(sizeof all / sizeof all[0]); i++) {
-        all[i]->texture.mip_levels = on ? all[i]->texture_levels : 0;
-        all[i]->normals.mip_levels = on ? all[i]->normal_levels : 0;
+        all[i]->texture.mip_levels = mipmaps ? all[i]->texture_levels : 0;
+        all[i]->normals.mip_levels = mipmaps ? all[i]->normal_levels : 0;
+        all[i]->texture.bilinear = (uint8_t)bilinear;
     }
-    disc.mip_levels = on ? disc_levels : 0;
+    disc.mip_levels = mipmaps ? disc_levels : 0;
 }
 
 /* What prepare_frame works out for draw_frame: the same for every band. */
@@ -485,7 +487,7 @@ static void allocate_items(void)
    and the particles sorted and turned into sprites. */
 static void prepare_frame(float t)
 {
-    apply_mipmaps(settings.mipmaps);
+    apply_texture_settings(settings.mipmaps, settings.bilinear);
     r3_vec3 f = camera_forward();
     r3_vec3 target = r3_vec3_make(camera.eye.x + f.x, camera.eye.y + f.y, camera.eye.z + f.z);
     r3_mat4 view = r3_mat4_look_at(camera.eye, target, r3_vec3_make(0, 1, 0));
@@ -867,6 +869,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM l
         case 'T': settings.tour = !settings.tour; break;
         case 'X': settings.wireframe = !settings.wireframe; break;
         case 'G': settings.edge_aa = !settings.edge_aa; break;
+        case 'B': settings.bilinear = !settings.bilinear; break;
         default:
             if (wp >= '1' && wp < '1' + RESOLUTION_COUNT) pending_resolution = (int)(wp - '1');
         }
@@ -960,6 +963,7 @@ static void draw_ui(double frame_ms, double render_ms, double fps)
         if (r3_ui_button(&ui, "Resolution -")) pending_resolution = settings.resolution - 1;
         r3_ui_checkbox(&ui, "Normal maps", &settings.normal_maps);
         r3_ui_checkbox(&ui, "Mipmaps", &settings.mipmaps);
+        r3_ui_checkbox(&ui, "Bilinear filtering", &settings.bilinear);
         r3_ui_checkbox(&ui, "Fog", &settings.fog);
         r3_ui_checkbox(&ui, threads_label, &settings.threads);
         r3_ui_checkbox(&ui, "VSync", &settings.vsync);
@@ -1050,6 +1054,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
     /* r3dsr_win32_demo --capture: no window; renders one tour frame at every resolution, writes
        capture_<w>x<h>.bmp and capture.txt (milliseconds per frame) next to the exe, and exits. */
     if (strstr(command_line, "--no-edge-aa")) settings.edge_aa = 0; /* starts with it off; for timing both ways */
+    if (strstr(command_line, "--bilinear")) settings.bilinear = 1;   /* starts with bilinear filtering on */
     if (strstr(command_line, "--capture")) {
         for (int i = 0; i < 150; i++) {
             r3_emitter_update(&fire, 1.0f / 60.0f);

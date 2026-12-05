@@ -300,6 +300,54 @@ void r3_set_fog(r3_context *ctx, uint16_t color, float start, float end)
    one multiply scales all three at once */
 static uint32_t spread565(uint16_t c) { return ((uint32_t)c | (uint32_t)c << 16) & 0x07E0F81Fu; }
 
+/* Bilinear filtering: the four texels around (u, v) - 16.16, texel centres at .5 - and the weights between them
+   in steps of 1/32. Wraps like the nearest lookup. A normal map of the texture's size shares the taps. */
+typedef struct { uint32_t i00, i01, i10, i11; int fu, fv; } bilinear_taps;
+
+R3_FORCE_INLINE bilinear_taps bilinear_at(uint32_t u, uint32_t v, uint32_t u_mask, uint32_t v_mask, uint32_t width_bits)
+{
+    bilinear_taps t;
+    uint32_t su = u - 0x8000u, sv = v - 0x8000u;
+    uint32_t x0 = (su >> 16) & u_mask, x1 = (x0 + 1) & u_mask;
+    uint32_t y0 = ((sv >> 16) & v_mask) << width_bits, y1 = (((sv >> 16) + 1) & v_mask) << width_bits;
+    t.i00 = y0 | x0; t.i01 = y0 | x1; t.i10 = y1 | x0; t.i11 = y1 | x1;
+    t.fu = (int)((su >> 11) & 31);
+    t.fv = (int)((sv >> 11) & 31);
+    return t;
+}
+
+/* the four texels blended in the spread form: the channels sit apart in one word, so each blend is two
+   multiplies for all three */
+R3_FORCE_INLINE uint16_t bilinear_texel(const uint16_t *texels, const bilinear_taps *t)
+{
+    uint32_t fu = (uint32_t)t->fu, fv = (uint32_t)t->fv;
+    uint32_t a = spread565(texels[t->i00]), b = spread565(texels[t->i01]);
+    uint32_t c = spread565(texels[t->i10]), d = spread565(texels[t->i11]);
+    uint32_t top = ((a * (32 - fu) + b * fu) >> 5) & 0x07E0F81Fu;
+    uint32_t bottom = ((c * (32 - fu) + d * fu) >> 5) & 0x07E0F81Fu;
+    uint32_t m = ((top * (32 - fv) + bottom * fv) >> 5) & 0x07E0F81Fu;
+    return (uint16_t)(m | (m >> 16));
+}
+
+/* The normal map's part of the lighting, n.z * 256 + n.x * slope_u + n.y * slope_v, for the four normals, blended.
+   The term is linear in the normal, so this is the term of the blended normal, for four dot products instead of
+   three blends of three channels. The blended normal is a little shorter than 1 between normals that differ,
+   which darkens the seam slightly, as on GPUs that do not renormalize. */
+R3_FORCE_INLINE int bilinear_normal_term(const int8_t *normals, const bilinear_taps *t, int slope_u, int slope_v)
+{
+#define NORMAL_TERM(index) (normals[3 * (index) + 2] * 256 + normals[3 * (index)] * slope_u + normals[3 * (index) + 1] * slope_v)
+    int a = NORMAL_TERM(t->i00), b = NORMAL_TERM(t->i01), c = NORMAL_TERM(t->i10), d = NORMAL_TERM(t->i11);
+#undef NORMAL_TERM
+    int top = (a * (32 - t->fu) + b * t->fu) >> 5, bottom = (c * (32 - t->fu) + d * t->fu) >> 5;
+    return (top * (32 - t->fv) + bottom * t->fv) >> 5;
+}
+
+/* texture coordinates (16.16) to the normal map's, given the shift that takes them to its texel index */
+static uint32_t normal_coordinate(int32_t t, uint32_t shift)
+{
+    return shift >= 16 ? (uint32_t)t >> (shift - 16) : (uint32_t)t << (16 - shift);
+}
+
 static void fog_setup(const r3_context *ctx, r3_blend blend, int *fogged, uint32_t *fog_target, float *fog_scale,
                       float *fog_offset)
 {
@@ -508,10 +556,12 @@ static void span_setup(const r3_context *ctx, const float *dx, const float *dy, 
 
 /* Compiled eight times, with mipped, fogged and lightmapped constants: choosing a level per span makes the texture
    pointer and masks change inside the span loop, fog adds a step to every pixel, and a lightmap a lookup; draws
-   without them should not pay. Without a lightmap (the black 1 x 1 default) the lookup would add 0. */
+   without them should not pay. Without a lightmap (the black 1 x 1 default) the lookup would add 0. Four more,
+   with bilinear set (and mipped, for the texels per pixel), for opaque textures that ask for filtering. */
 R3_FORCE_INLINE void shaded_span(r3_context *ctx, int y, int x_begin, int x_end, const float *base,
                                  const float *dx, const float *dy, const raster_state *rs, const span_constants *k,
-                                 const int mipped, const int fogged, const int lightmapped, const int square_bits)
+                                 const int mipped, const int fogged, const int lightmapped, const int square_bits,
+                                 const int bilinear)
 {
     float px = x_begin + 0.5f, py = y + 0.5f;
     float inv_w = base[ATTR_INV_W] + dx[ATTR_INV_W] * px + dy[ATTR_INV_W] * py;
@@ -596,6 +646,7 @@ R3_FORCE_INLINE void shaded_span(r3_context *ctx, int y, int x_begin, int x_end,
        anisotropic filtering do; the mean keeps the detail across and lets a little aliasing through down. It is
        kept within 8 : 1 of the longer step, so a texture that does not change across at all still gets levels. */
     float across = 0.0f, down_u = 0.0f, down_v = 0.0f;
+    int filter = 0; /* this span blends four texels: bilinear set and under one texel per pixel */
     const float down_u_step = k->down_u_step, down_v_step = k->down_v_step;
     if (mipped) {
         float across_u = dx[ATTR_U] * inv_w - u_over_w * dx[ATTR_INV_W];
@@ -617,6 +668,7 @@ R3_FORCE_INLINE void shaded_span(r3_context *ctx, int y, int x_begin, int x_end,
             float longer = across > down ? across : down, mean = sqrtf(across * down);
             if (mean < longer * (1.0f / 64.0f)) mean = longer * (1.0f / 64.0f); /* at most 8 : 1 apart */
             int lod = mip_lod(mean * w2 * w2);
+            if (bilinear) filter = mean * w2 * w2 < 1.0f;
             down_u += down_u_step * (float)n;
             down_v += down_v_step * (float)n;
             int level = clamp_int(lod, 0, rs->texture_levels);
@@ -703,7 +755,14 @@ R3_FORCE_INLINE void shaded_span(r3_context *ctx, int y, int x_begin, int x_end,
                 uint16_t z = (uint16_t)(depth_value >> DEPTH_SHIFT);
                 if (z > *depth) {
                     *depth = z;
-                    uint16_t texel = texels[TEXEL_INDEX], lit;
+                    uint16_t texel, lit;
+                    if (filter) {
+                        bilinear_taps taps = bilinear_at((uint32_t)u, (uint32_t)v, texture_u_mask, texture_v_mask,
+                                                         texture_width_bits);
+                        texel = bilinear_texel(texels, &taps);
+                    } else {
+                        texel = texels[TEXEL_INDEX];
+                    }
                     LIT(texel, 0, 0, 0);
                     if (fogged)
                         lit = fog_pixel(lit, fog >> 16, fog_target, dither_row[(dither_x + (int)(color - span_start)) & 3]);
@@ -718,16 +777,28 @@ R3_FORCE_INLINE void shaded_span(r3_context *ctx, int y, int x_begin, int x_end,
             }
         } else if (bumped) {
             /* the common normal-mapped wall: as below, without the alpha and blend tests */
-#define BUMPED_PIXELS(normal_index)                                                                                  \
+#define BUMPED_PIXELS(normal_index, same_size)                                                                       \
     for (int i = 0; i < n; i++) {                                                                                    \
         uint16_t z = (uint16_t)(depth_value >> DEPTH_SHIFT);                                                         \
         if (z > *depth) {                                                                                            \
             *depth = z;                                                                                              \
             uint32_t index = TEXEL_INDEX;                                                                            \
-            uint16_t texel = texels[index], lit;                                                                     \
-            const int8_t *texel_normal = normals + 3 * (normal_index);                                               \
-            int tilt = ((texel_normal[2] * 256 + texel_normal[0] * (su >> 8) +                                       \
-                         texel_normal[1] * (sv >> 8)) * 516 + 32768) >> 16;                                          \
+            uint16_t texel, lit;                                                                                     \
+            int normal_term;                                                                                         \
+            if (filter) {                                                                                            \
+                bilinear_taps taps = bilinear_at((uint32_t)u, (uint32_t)v, texture_u_mask, texture_v_mask,           \
+                                                 texture_width_bits);                                                \
+                texel = bilinear_texel(texels, &taps);                                                               \
+                if (!(same_size))                                                                                    \
+                    taps = bilinear_at(normal_coordinate(u, normal_u_shift), normal_coordinate(v, normal_v_shift),   \
+                                       normal_u_mask, normal_v_mask, normal_width_bits);                             \
+                normal_term = bilinear_normal_term(normals, &taps, su >> 8, sv >> 8);                                \
+            } else {                                                                                                 \
+                texel = texels[index];                                                                               \
+                const int8_t *texel_normal = normals + 3 * (normal_index);                                           \
+                normal_term = texel_normal[2] * 256 + texel_normal[0] * (su >> 8) + texel_normal[1] * (sv >> 8);     \
+            }                                                                                                        \
+            int tilt = (normal_term * 516 + 32768) >> 16; /* / 127, rounded */                                       \
             tilt = clamp_int(tilt, 0, 1024);                                                                         \
             LIT(texel, ((dr >> 16) * tilt) >> 8, ((dg >> 16) * tilt) >> 8, ((db >> 16) * tilt) >> 8);                \
             if (fogged)                                                                                              \
@@ -745,10 +816,10 @@ R3_FORCE_INLINE void shaded_span(r3_context *ctx, int y, int x_begin, int x_end,
             /* A normal map of the texture's size (at the levels in use) is read at the texel's own index: shifts
                of 16 make the normal map's widths and masks the texture's. */
             if (normal_u_shift == 16 && normal_v_shift == 16) {
-                BUMPED_PIXELS(index)
+                BUMPED_PIXELS(index, 1)
             } else {
                 BUMPED_PIXELS((((uint32_t)v >> normal_v_shift) & normal_v_mask) << normal_width_bits |
-                              (((uint32_t)u >> normal_u_shift) & normal_u_mask))
+                              (((uint32_t)u >> normal_u_shift) & normal_u_mask), 0)
             }
 #undef BUMPED_PIXELS
         } else {
@@ -816,7 +887,7 @@ R3_FORCE_INLINE int row_extent(const edge_walk *e, int y, int width, int *x_begi
 }
 
 /* Every row of a triangle, in one call: the variant's constants and the span_constants stay put from row to row. */
-#define SHADED_SPAN_VARIANT(name, mipped, fogged, lightmapped, square_bits)                                        \
+#define SHADED_SPAN_VARIANT(name, mipped, fogged, lightmapped, square_bits, bilinear)                              \
     static void name(r3_context *ctx, const edge_walk *walk, const float *base, const float *dx, const float *dy, \
                      const raster_state *rs, const span_constants *k)                                            \
     {                                                                                                            \
@@ -824,21 +895,25 @@ R3_FORCE_INLINE int row_extent(const edge_walk *e, int y, int width, int *x_begi
             int x_begin, x_end;                                                                                  \
             if (row_extent(walk, y, ctx->width, &x_begin, &x_end))                                               \
                 shaded_span(ctx, y, x_begin, x_end, base, dx, dy, rs, k, mipped, fogged, lightmapped,            \
-                            square_bits);                                                                        \
+                            square_bits, bilinear);                                                              \
         }                                                                                                        \
     }
-SHADED_SPAN_VARIANT(span_000, 0, 0, 0, 0)
-SHADED_SPAN_VARIANT(span_001, 0, 0, 1, 0)
-SHADED_SPAN_VARIANT(span_010, 0, 1, 0, 0)
-SHADED_SPAN_VARIANT(span_011, 0, 1, 1, 0)
-SHADED_SPAN_VARIANT(span_100, 1, 0, 0, 0)
-SHADED_SPAN_VARIANT(span_101, 1, 0, 1, 0)
-SHADED_SPAN_VARIANT(span_110, 1, 1, 0, 0)
-SHADED_SPAN_VARIANT(span_111, 1, 1, 1, 0)
-SHADED_SPAN_VARIANT(span_64_00, 0, 0, 0, 6)
-SHADED_SPAN_VARIANT(span_64_01, 0, 0, 1, 6)
-SHADED_SPAN_VARIANT(span_64_10, 0, 1, 0, 6)
-SHADED_SPAN_VARIANT(span_64_11, 0, 1, 1, 6)
+SHADED_SPAN_VARIANT(span_000, 0, 0, 0, 0, 0)
+SHADED_SPAN_VARIANT(span_001, 0, 0, 1, 0, 0)
+SHADED_SPAN_VARIANT(span_010, 0, 1, 0, 0, 0)
+SHADED_SPAN_VARIANT(span_011, 0, 1, 1, 0, 0)
+SHADED_SPAN_VARIANT(span_100, 1, 0, 0, 0, 0)
+SHADED_SPAN_VARIANT(span_101, 1, 0, 1, 0, 0)
+SHADED_SPAN_VARIANT(span_110, 1, 1, 0, 0, 0)
+SHADED_SPAN_VARIANT(span_111, 1, 1, 1, 0, 0)
+SHADED_SPAN_VARIANT(span_64_00, 0, 0, 0, 6, 0)
+SHADED_SPAN_VARIANT(span_64_01, 0, 0, 1, 6, 0)
+SHADED_SPAN_VARIANT(span_64_10, 0, 1, 0, 6, 0)
+SHADED_SPAN_VARIANT(span_64_11, 0, 1, 1, 6, 0)
+SHADED_SPAN_VARIANT(span_bilinear_00, 1, 0, 0, 0, 1)
+SHADED_SPAN_VARIANT(span_bilinear_01, 1, 0, 1, 0, 1)
+SHADED_SPAN_VARIANT(span_bilinear_10, 1, 1, 0, 0, 1)
+SHADED_SPAN_VARIANT(span_bilinear_11, 1, 1, 1, 0, 1)
 #undef SHADED_SPAN_VARIANT
 
 typedef void (*span_function)(r3_context *, const edge_walk *, const float *, const float *, const float *,
@@ -848,11 +923,15 @@ static const span_function span_variants[8] = { span_000, span_001, span_010, sp
                                                 span_100, span_101, span_110, span_111 };
 /* 64 x 64 textures without mip levels, and normal maps of that size: indexed by fogged * 2 + lightmapped */
 static const span_function span_variants_64[4] = { span_64_00, span_64_01, span_64_10, span_64_11 };
+/* opaque draws of textures with bilinear set: indexed by fogged * 2 + lightmapped */
+static const span_function span_variants_bilinear[4] = { span_bilinear_00, span_bilinear_01, span_bilinear_10,
+                                                         span_bilinear_11 };
 
-static const span_function *pick_span(const raster_state *rs, int mipped)
+static const span_function *pick_span(const raster_state *rs, const span_constants *k, int mipped)
 {
     const r3_texture *t = rs->texture;
     const r3_normal_map *n = rs->normal_map;
+    if (t->bilinear && (k->plain || k->bumped)) return span_variants_bilinear; /* alpha and blending stay nearest */
     if (!mipped && t->width_bits == 6 && t->height_bits == 6 && (!n || (n->width_bits == 6 && n->height_bits == 6)))
         return span_variants_64;
     return span_variants + mipped * 4;
@@ -899,7 +978,7 @@ static void raster_triangle(r3_context *ctx, const screen_vertex *v0, const scre
     const int mipped = rs->texture_levels > 0 || rs->normal_levels > 0;
     span_constants k;
     span_setup(ctx, dx, dy, rs, &k);
-    pick_span(rs, mipped)[(rs->fogged != 0) * 2 + (rs->lightmap != &black_texture)](ctx, &walk, base, dx, dy, rs, &k);
+    pick_span(rs, &k, mipped)[(rs->fogged != 0) * 2 + (rs->lightmap != &black_texture)](ctx, &walk, base, dx, dy, rs, &k);
 }
 
 /* twice the signed area on screen; negative faces the camera */

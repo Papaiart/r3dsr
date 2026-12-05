@@ -21,12 +21,21 @@ typedef struct { float m[16]; } r3_mat4;
  * so distant surfaces stop shimmering and read the texture in order. Sampling stays nearest-texel, so the switch
  * from one level to the next shows as a line. r3_texture_build_mips fills them in; 0 levels draws the base
  * everywhere, as before.
+ *
+ * Bilinear filtering: with bilinear set, spans where the texture is magnified (fewer than one texel per pixel, at
+ * the base level) blend the four nearest texels instead of taking one, so walls and floors seen up close stop
+ * showing blocks; a normal map drawn with the texture is blended the same way, so the lighting is smooth too.
+ * Everywhere else, and for textures with alpha, sampling stays nearest: minified spans already read a level close
+ * to one texel per pixel, where blending would only blur. It costs four reads and three blends per filtered pixel,
+ * and as much again with a normal map; the switch to nearest, where the texture stops being magnified, can show
+ * like a mip line. The lightmap stays nearest. 0 (the default) draws exactly as before.
  */
 typedef struct {
     const uint16_t *texels;
     uint8_t width_bits, height_bits;
     const uint8_t *alpha; /* optional coverage per texel, same layout as texels (255 = solid); NULL = solid */
     uint8_t mip_levels;   /* smaller levels after the base (0 = none) */
+    uint8_t bilinear;     /* 1 = blend four texels where the texture is magnified; 0 = nearest everywhere */
 } r3_texture;
 
 typedef struct {

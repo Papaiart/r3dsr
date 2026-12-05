@@ -4,12 +4,14 @@
  */
 /*
  * Tests for mipmaps: the chain size, building the levels (colour, alpha weighting, coverage for alpha cut,
- * normal maps), and which level the rasterizer and the sprites pick.
+ * normal maps), and which level the rasterizer and the sprites pick; and bilinear filtering, which is decided from
+ * the same texels per pixel.
  *
  *   test_mipmaps <output folder>
  *
  * The level checks draw textures whose levels each have their own colour, so the pixel tells which level was
- * read. The output folder receives a floor running into the distance with and without mipmaps (mipmaps.bmp).
+ * read. The output folder receives a floor running into the distance with and without mipmaps (mipmaps.bmp), and
+ * a close-up of a small texture drawn nearest and bilinear (bilinear.bmp).
  */
 #include "r3dsr.h"
 #include "test_util.h"
@@ -38,6 +40,8 @@ static void reset(uint16_t clear)
     r3_clear(&ctx, clear);
 }
 
+static const r3_normal_map *normal_map_in_use; /* set by the bilinear test; NULL elsewhere */
+
 static void draw(const r3_vertex *v, const r3_texture *texture, uint8_t alpha_cut)
 {
     static const uint16_t indices[6] = { 0, 1, 2, 0, 2, 3 };
@@ -49,6 +53,12 @@ static void draw(const r3_vertex *v, const r3_texture *texture, uint8_t alpha_cu
     mesh.triangle_count = 2;
     mesh.texture = texture;
     mesh.alpha_cut = alpha_cut;
+    float tangents[16];
+    if (normal_map_in_use) {
+        r3_mesh_build_tangents(&mesh, tangents);
+        mesh.normal_map = normal_map_in_use;
+        mesh.tangents = tangents;
+    }
     r3_mat4 identity = r3_mat4_identity();
     r3_draw_mesh(&ctx, &mesh, &identity);
 }
@@ -307,6 +317,147 @@ static void test_sprite_level(void)
     CHECK(level_of(pixel(32, 32)) == 0, "sprite up close reads level 0");
 }
 
+/* a 2 x 2 texture, black on the left, white on the right */
+static const uint16_t halves[4] = { 0x0000, 0xFFFF, 0x0000, 0xFFFF };
+
+/* the red channel along row 32, and how many different values it takes */
+static int distinct_reds(int *reds)
+{
+    int seen[32] = { 0 }, count = 0;
+    for (int x = 0; x < W; x++) {
+        reds[x] = R(pixel(x, 32));
+        if (!seen[reds[x]]++) count++;
+    }
+    return count;
+}
+
+static void test_bilinear(void)
+{
+    /* 2 texels over 64 pixels: magnified 32 times */
+    r3_texture nearest = { halves, 1, 1, NULL, 0, 0 }, filtered = nearest;
+    filtered.bilinear = 1;
+    int reds[W];
+    reset(0x0000);
+    draw_quad(1.0f, -1.0f, &nearest, 0);
+    CHECK(distinct_reds(reds) == 2, "nearest: two values, black and white");
+
+    /* bilinear: a ramp from the black texel's centre (x 16) to the white one's (x 48), and back across the wrap */
+    reset(0x0000);
+    draw_quad(1.0f, -1.0f, &filtered, 0);
+    int count = distinct_reds(reds), rising = 1;
+    for (int x = 17; x <= 48; x++) rising &= reds[x] >= reds[x - 1];
+    CHECK(count >= 16, "bilinear: a smooth ramp, %d values", count);
+    CHECK(rising, "bilinear: brighter from x 16 to x 48");
+    CHECK(reds[16] <= 1 && reds[48] >= 29, "texel centres keep their colour: %d at 16, %d at 48", reds[16], reds[48]);
+    CHECK(reds[32] >= 13 && reds[32] <= 17, "halfway between them half grey: %d", reds[32]);
+    CHECK(reds[0] >= 13 && reds[0] <= 17, "the left edge blends with the wrapped right texel: %d", reds[0]);
+
+    /* not magnified: the same pixels as nearest. 16 texels over 8 pixels, two a pixel. */
+    static uint16_t noise[256];
+    uint32_t seed = 12345;
+    for (int i = 0; i < 256; i++) { seed = seed * 1664525u + 1013904223u; noise[i] = (uint16_t)(seed >> 16); }
+    r3_texture far_nearest = { noise, 4, 4, NULL, 0, 0 }, far_filtered = far_nearest;
+    far_filtered.bilinear = 1;
+    static uint16_t expected[W * W];
+    reset(0x0000);
+    draw_quad(1.0f, -8.0f, &far_nearest, 0);
+    memcpy(expected, color, sizeof expected);
+    reset(0x0000);
+    draw_quad(1.0f, -8.0f, &far_filtered, 0);
+    CHECK(memcmp(expected, color, sizeof expected) == 0, "two texels a pixel: bilinear draws as nearest");
+
+    /* with alpha the texture stays nearest, magnified or not */
+    static const uint8_t solid[4] = { 255, 255, 255, 255 };
+    r3_texture cut = { halves, 1, 1, solid, 0, 1 };
+    reset(0x0000);
+    draw_quad(1.0f, -1.0f, &cut, 128);
+    CHECK(distinct_reds(reds) == 2, "a texture with alpha stays nearest");
+
+    /* the normal-mapped path filters too; the normals themselves stay nearest */
+    static const int8_t flat_xyz[3] = { 0, 0, 127 };
+    r3_normal_map flat = { flat_xyz, 0, 0, 0 };
+    normal_map_in_use = &flat;
+    reset(0x0000);
+    draw_quad(1.0f, -1.0f, &filtered, 0);
+    CHECK(distinct_reds(reds) >= 16, "normal mapped: bilinear too, %d values", distinct_reds(reds));
+
+    /* and the normals blend as well: a white texture lit from the right, its left texels' normals turned away
+       from the light and its right texels' towards it */
+    static const uint16_t white_texels[4] = { 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF };
+    static const int8_t tilted_xyz[12] = { -90, 0, 90, 90, 0, 90, -90, 0, 90, 90, 0, 90 };
+    r3_normal_map tilted = { tilted_xyz, 1, 1, 0 };
+    r3_texture white_nearest = { white_texels, 1, 1, NULL, 0, 0 }, white_filtered = white_nearest;
+    white_filtered.bilinear = 1;
+    normal_map_in_use = &tilted;
+    for (int filter = 0; filter < 2; filter++) {
+        reset(0x0000);
+        ctx.ambient = r3_vec3_make(0.1f, 0.1f, 0.1f);
+        r3_light *light = &ctx.lights[ctx.light_count++];
+        memset(light, 0, sizeof *light);
+        light->type = R3_LIGHT_DIRECTIONAL;
+        light->direction = r3_vec3_normalize(r3_vec3_make(-1.0f, 0.0f, -1.0f));
+        light->color = r3_vec3_make(0.8f, 0.8f, 0.8f);
+        draw_quad(1.0f, -1.0f, filter ? &white_filtered : &white_nearest, 0);
+        count = distinct_reds(reds);
+        if (!filter) {
+            CHECK(count == 2, "normals nearest: two shades, got %d", count);
+        } else {
+            rising = 1;
+            for (int x = 17; x <= 48; x++) rising &= reds[x] >= reds[x - 1];
+            CHECK(count >= 10 && rising, "normals bilinear: a ramp from dark to lit, %d shades", count);
+            CHECK(reds[16] < 8 && reds[48] > 20, "lit from the right: %d at 16, %d at 48", reds[16], reds[48]);
+        }
+    }
+    normal_map_in_use = NULL;
+}
+
+/* A close-up of a 16 x 16 texture, nearest on the left and bilinear on the right. */
+static void render_bilinear(const char *out)
+{
+    enum { CW = 160, CH = 120 };
+    static uint16_t picture[2 * CW * CH], cbuf[CW * CH], dbuf[CW * CH];
+    static r3_clip_vertex cscratch[64];
+    static uint16_t texels[256];
+    for (int y = 0; y < 16; y++)
+        for (int x = 0; x < 16; x++) {
+            int ring = (x - 8) * (x - 8) + (y - 8) * (y - 8) < 30;
+            texels[y * 16 + x] = ring ? r3_rgb565(230, 160, 40) : ((x ^ y) & 4 ? r3_rgb565(60, 90, 160) : r3_rgb565(20, 30, 60));
+        }
+    r3_vertex v[4];
+    memset(v, 0, sizeof v);
+    float corners[4][4] = { { -1, -1, 0, 1 }, { 1, -1, 1, 1 }, { 1, 1, 1, 0 }, { -1, 1, 0, 0 } };
+    for (int i = 0; i < 4; i++) {
+        v[i].position = r3_vec3_make(corners[i][0], corners[i][1], 0.0f);
+        v[i].normal = r3_vec3_make(0, 0, 1);
+        v[i].u = corners[i][2];
+        v[i].v = corners[i][3];
+    }
+    r3_mat4 turn = r3_mat4_rotation_y(0.6f), away = r3_mat4_translation(0.0f, 0.0f, -2.2f);
+    r3_mat4 model = r3_mat4_multiply(&away, &turn);
+    for (int side = 0; side < 2; side++) {
+        r3_texture t = { texels, 4, 4, NULL, 0, (uint8_t)side };
+        r3_context c;
+        r3_init(&c, CW, CH, cbuf, dbuf, NULL, cscratch, 64);
+        r3_mat4 view = r3_mat4_identity();
+        r3_set_camera(&c, &view, 1.0f, 0.1f);
+        c.ambient = r3_vec3_make(1.0f, 1.0f, 1.0f);
+        r3_clear(&c, r3_rgb565(40, 50, 70));
+        r3_mesh mesh;
+        memset(&mesh, 0, sizeof mesh);
+        static const uint16_t indices[6] = { 0, 1, 2, 0, 2, 3 };
+        mesh.vertices = v;
+        mesh.indices = indices;
+        mesh.vertex_count = 4;
+        mesh.triangle_count = 2;
+        mesh.texture = &t;
+        r3_draw_mesh(&c, &mesh, &model);
+        for (int y = 0; y < CH; y++) memcpy(picture + y * 2 * CW + side * CW, cbuf + y * CW, CW * sizeof *cbuf);
+    }
+    char path[512];
+    snprintf(path, sizeof path, "%s/bilinear.bmp", out);
+    save_bmp_565(path, picture, 2 * CW, CH);
+}
+
 /* A checkered floor into the distance, without and with mipmaps, side by side. */
 static void render_comparison(const char *out)
 {
@@ -366,7 +517,9 @@ int main(int argc, char **argv)
     test_level_placement();
     test_floor();
     test_sprite_level();
+    test_bilinear();
     render_comparison(out);
+    render_bilinear(out);
     printf("%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

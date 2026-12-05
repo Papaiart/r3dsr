@@ -57,6 +57,13 @@ typedef struct {
 
 static surface bricks, tiles, stone, grate, wood;
 
+/* bilinear filtering on every surface's texture (the grate has alpha and stays nearest) */
+static void set_bilinear(int on)
+{
+    surface *all[] = { &bricks, &tiles, &stone, &grate, &wood };
+    for (int i = 0; i < (int)(sizeof all / sizeof all[0]); i++) all[i]->texture.bilinear = (uint8_t)on;
+}
+
 static void finish(surface *s, int bits, float strength, int with_alpha)
 {
     s->texture.texels = s->texels;
@@ -469,6 +476,16 @@ int main(int argc, char **argv)
     snprintf(path, sizeof path, "%s/hero.bmp", out);
     save_bmp_565(path, color, WIDTH, HEIGHT);
 
+    /* the same frame with bilinear filtering, timed the same way */
+    set_bilinear(1);
+    start = clock();
+    for (int i = 0; i < 20; i++) render(&s, &ctx, 1);
+    double bilinear_ms = 1000.0 * (double)(clock() - start) / CLOCKS_PER_SEC / 20.0;
+    printf("hero frame with bilinear filtering: %.2f ms\n", bilinear_ms);
+    snprintf(path, sizeof path, "%s/hero_bilinear.bmp", out);
+    save_bmp_565(path, color, WIDTH, HEIGHT);
+    set_bilinear(0);
+
     /* a close look at the back wall under a grazing lamp: the middle of the view without normal maps on the
        left, the same middle with them on the right */
     static uint16_t flat[WIDTH * HEIGHT];
@@ -530,6 +547,6 @@ int main(int argc, char **argv)
     free(s.adjacency);
     free(s.edges);
     free(s.scratch);
-    printf("wrote hero.bmp, normal_maps.bmp, ui.bmp to %s\n", out);
+    printf("wrote hero.bmp, hero_bilinear.bmp, normal_maps.bmp, ui.bmp to %s\n", out);
     return 0;
 }

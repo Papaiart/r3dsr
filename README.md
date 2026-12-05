@@ -18,6 +18,7 @@ browser, on a handheld, a microcontroller with an FPU or a homebrew console ([do
 - Perspective-correct textured triangles, a 16-bit depth buffer, near, far and frustum clipping, and meshes out of
   view skipped whole by their bounding spheres
 - Mipmaps, chosen per span, also for normal maps and sprites; alpha-cut textures keep their coverage
+- Optional bilinear filtering per texture, only where the texture is magnified
 - Distance fog per pixel, for meshes and sprites in every blend mode
 - Drawing one frame on several threads in bands of rows, with the same pixels as one thread
 - Per-vertex lighting: ambient plus up to 8 directional or point lights, and lightmaps on top
@@ -131,13 +132,42 @@ r3_normal_map_build_mips(&bumps, xyz);
 The chain takes a third more memory than the base level (`R3_MIP_TEXELS`, or `r3_mip_chain_size` at run time).
 Colours are averaged weighted by alpha, so see-through texels do not darken the edges around them. Given the cut,
 an alpha-cut texture is rescaled level by level so the same share of it stays solid: plain averages would make
-a grate's bars fade below the cut and vanish a few metres away. Sampling stays nearest-texel, so the step from
-one level to the next shows as a line across the floor.
+a grate's bars fade below the cut and vanish a few metres away. Sampling stays nearest-texel (unless the texture
+asks for bilinear filtering, below), so the step from one level to the next shows as a line across the floor.
 
 Textures without levels draw exactly as before, at the same speed. With levels, choosing them costs about 5 to 8
 percent on small textures that fit in the cache anyway (64 x 64 on a desktop CPU), and the frame time stops
 growing with the texture size: on the benchmark floor at 320 x 240 a 1024 x 1024 texture draws in 0.90 ms with
 mipmaps and 0.94 ms without. On CPUs with small caches (handhelds, microcontrollers) the break-even comes sooner.
+
+### Bilinear filtering
+
+Up close a texture is magnified: one texel covers several pixels and shows as a block. With `bilinear` set, a
+texture blends its four nearest texels in those spans instead, and so does its normal map, so the lighting of a
+bumpy wall up close is smooth as well. Everywhere else it stays nearest:
+
+![The same small texture up close, nearest on the left (blocks) and bilinear on the right (smooth)](docs/images/bilinear.png)
+
+*Rendered by [tests/test_mipmaps.c](tests/test_mipmaps.c) at 320 x 120, shown at 2x.*
+
+```c
+bricks.bilinear = 1;   /* 0, the default, draws exactly as before */
+```
+
+The span decides from the same texels per pixel as the mip level: under one, it filters. Minified spans already
+read a level close to one texel per pixel, where blending would only blur and cost. The blend is done on all
+three 565 channels at once (spread apart in one 32-bit word, two multiplies a blend), in steps of 1/32.
+The normal map shares the texture's four taps and weights when it is the same size. Its part of the lighting is
+linear in the normal, so the four normals' terms are blended rather than their three components, and the
+blended normal is not renormalized: between normals that differ it is a little shorter, which darkens the seam
+slightly, as on GPUs that do not renormalize either. Textures with alpha and the lightmap stay nearest. Where a
+surface stops being magnified, the switch to nearest can show as a line, like a mip level's.
+
+The price depends on how much of the frame is close up: 4 reads and 3 blends per filtered pixel, and with a
+normal map 4 more reads and the four terms. The showcase frame takes 3.80 to 3.90 ms instead of 3.55 to 3.65 ms
+(about 7%). The Win32 demo's tour frame, with its normal-mapped walls close by, takes 17.4 ms instead of 14.2 ms
+on one thread at 960 x 540 and 67 ms instead of 47 ms at 1920 x 1080; on 16 threads at 1920 x 1080, 11.5 ms
+instead of 9.2 ms. Textures without the flag keep their own span loops and draw at the same speed as before.
 
 ## Fog
 
@@ -427,7 +457,8 @@ faster step by step, the Win32 demo by resolution, and the eleven ideas tried, k
 ## Tests
 
 `ctest` runs nine programs: the loaders against real exporter files plus fuzzing, blending and particles,
-normal mapping against plain Lambert, mipmap building and which level each surface reads, fog in every blend mode
+normal mapping against plain Lambert, mipmap building and which level each surface reads, bilinear filtering
+where a texture is magnified and nowhere else, fog in every blend mode
 and across a slanted wall, the pixels of lines and wireframes with their clipping and depth tests, edge
 anti-aliasing against the coverage worked out by hand, the far plane
 and thousands of meshes under random matrices drawn with and without their bounds, a full scene

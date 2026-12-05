@@ -17,6 +17,8 @@ What it shows:
   lighting it up; its distance is on a slider, and the far plane follows it, so nothing past the fog is drawn
 - meshes out of view skipped whole by their bounding spheres: the crate, the floating cube, Suzanne and the level's meshes
 - dynamic lights: the fire, an orbiting blue lamp, moonlight and a lantern that follows the camera
+- bilinear filtering (B, off by default): walls and floors up close blend their texels and their normal
+  maps instead of showing blocks; the rest of the scene stays nearest
 - the immediate-mode UI, usable with the mouse or the keyboard
 - a wireframe over the whole scene (X), with the point lights marked by crosses seen through the walls
 - edge anti-aliasing (G, on by default): the silhouettes and creases of the level, Suzanne and the cubes blended
@@ -54,7 +56,7 @@ can also live anywhere else.
 | Right mouse + move | Look around (stops the camera tour) |
 | W A S D, Q E, wheel | Fly (hold Shift to go faster) |
 | 1 to 6 | Resolution: 320x180, 480x270, 640x360, 960x540, 1280x720, 1920x1080 |
-| N / M / F / J / V / H / P / L / T / X / G | Normal maps / mipmaps / fog / threads / vsync / shadows / particles / lantern / camera tour / wireframe / edge anti-aliasing |
+| N / M / B / F / J / V / H / P / L / T / X / G | Normal maps / mipmaps / bilinear filtering / fog / threads / vsync / shadows / particles / lantern / camera tour / wireframe / edge anti-aliasing |
 | Arrow keys, Enter | Move between and change the UI widgets |
 | F12 | Save a BMP screenshot next to the exe |
 | Esc | Quit |
@@ -64,4 +66,4 @@ can also live anywhere else.
 `r3dsr_win32_demo.exe --capture` opens no window. It renders the same tour frame at every resolution, on one thread
 and on all of them, then writes `capture_<w>x<h>.bmp` and `capture.txt` next to the exe: milliseconds per frame
 both ways, and whether the two frames have the same pixels. Add `--no-edge-aa` to start (or capture) with the edge
-anti-aliasing off.
+anti-aliasing off, and `--bilinear` to start with bilinear filtering on.
