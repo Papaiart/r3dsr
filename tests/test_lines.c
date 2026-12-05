@@ -539,6 +539,149 @@ static void test_wireframe_on_surface(const char *out)
     }
 }
 
+/* Edge anti-aliasing. A white quad (ambient 1, no texture) at w 2 reaching from far left to X: its right edge is
+   the column 32 + 16 * X. The pixels whose centres are left of it are white, the rest black; the pixel the edge
+   crosses takes the share of it the quad covers. */
+static r3_vertex edge_vertices[4];
+static int32_t edge_adjacency[6];
+static r3_mesh_edge edge_list[6];
+
+static r3_mesh edge_quad(float right_column)
+{
+    float x = (right_column - 32.0f) / 16.0f;
+    r3_vec3 corners[4] = { { -3, -3, -2 }, { x, -3, -2 }, { x, 3, -2 }, { -3, 3, -2 } };
+    r3_mesh quad = quad_mesh(edge_vertices, corners);
+    r3_mesh_build_adjacency(&quad, edge_adjacency);
+    quad.edge_count = r3_mesh_build_edges(&quad, edge_list);
+    quad.edges = edge_list;
+    return quad;
+}
+
+static void test_smooth_edges(void)
+{
+    r3_mat4 identity = r3_mat4_identity();
+    static uint16_t source[W * W], once[W * W];
+
+    /* the edge at 40.25: pixel 40 is black and gets a quarter of white; at 40.75 it is white and keeps three
+       quarters; at 40 the edge runs between two pixels, which stay as they are */
+    const float columns[3] = { 40.25f, 40.75f, 40.0f };
+    const int expected[3] = { 7, 22, 0 }; /* red of pixel 40; white is 30 */
+    for (int k = 0; k < 3; k++) {
+        r3_mesh quad = edge_quad(columns[k]);
+        CHECK(quad.edge_count == 4, "a flat quad: its 4 sides, not the diagonal (%d edges)", quad.edge_count);
+        reset();
+        r3_draw_mesh(&ctx, &quad, &identity);
+        int white = R(pixel(39, 32)), filled = white >= 29 && R(pixel(41, 32)) == 0 && R(pixel(40, 32)) == (k == 1 ? white : 0);
+        memcpy(source, color, sizeof source);
+        r3_smooth_mesh_edges(&ctx, &quad, &identity, source);
+        int wrong = 0, changed = 0;
+        for (int y = 0; y < W; y++) {
+            int r = R(pixel(40, y));
+            wrong += k < 2 ? r < expected[k] - 1 || r > expected[k] + 1 : r != 0;
+            for (int x = 0; x < W; x++) changed += x != 40 && pixel(x, y) != source[y * W + x];
+        }
+        CHECK(filled, "edge at %.2f: white left of it, black right", columns[k]);
+        CHECK(wrong == 0, "edge at %.2f: pixel 40 of every row has red %d (%d rows off)", columns[k], expected[k], wrong);
+        CHECK(changed == 0, "edge at %.2f: no other pixel changes (%d did)", columns[k], changed);
+    }
+
+    /* with source, smoothing twice is smoothing once (an edge two meshes have); without, it blends again */
+    r3_mesh quad = edge_quad(40.25f);
+    reset();
+    r3_draw_mesh(&ctx, &quad, &identity);
+    memcpy(source, color, sizeof source);
+    r3_smooth_mesh_edges(&ctx, &quad, &identity, source);
+    memcpy(once, color, sizeof once);
+    r3_smooth_mesh_edges(&ctx, &quad, &identity, source);
+    CHECK(memcmp(once, color, sizeof once) == 0, "twice from source is once");
+    memcpy(color, source, sizeof source);
+    r3_smooth_mesh_edges(&ctx, &quad, &identity, NULL);
+    CHECK(memcmp(once, color, sizeof once) == 0, "NULL: once is the same as from source");
+    r3_smooth_mesh_edges(&ctx, &quad, &identity, NULL);
+    CHECK(R(pixel(40, 32)) > R(once[32 * W + 40]), "NULL: twice blends twice (red %d after %d)", R(pixel(40, 32)),
+          R(once[32 * W + 40]));
+
+    /* a grey quad nearer the camera hides the edge in rows 20..43: there nothing changes */
+    r3_vertex near_v[4];
+    r3_vec3 near_corners[4] = { { -1, -0.375f, -1 }, { 1, -0.375f, -1 }, { 1, 0.375f, -1 }, { -1, 0.375f, -1 } };
+    r3_mesh cover = quad_mesh(near_v, near_corners);
+    reset();
+    r3_draw_mesh(&ctx, &quad, &identity);
+    r3_draw_mesh(&ctx, &cover, &identity);
+    memcpy(source, color, sizeof source);
+    r3_smooth_mesh_edges(&ctx, &quad, &identity, source);
+    int hidden_changed = 0, open_smoothed = 0;
+    for (int y = 0; y < W; y++) {
+        int behind = y >= 20 && y <= 43;
+        if (behind) hidden_changed += memcmp(&color[y * W], &source[y * W], W * sizeof *color) != 0;
+        else open_smoothed += pixel(40, y) != source[y * W + 40];
+    }
+    CHECK(hidden_changed == 0, "behind the grey quad the edge changes nothing (%d rows did)", hidden_changed);
+    CHECK(open_smoothed == W - 24, "above and below it, every row is smoothed (%d of %d)", open_smoothed, W - 24);
+
+    /* a quad facing away shows no edges; a mesh without edges is left alone */
+    r3_vec3 back[4] = { { -3, 3, -2 }, { 0.5f, 3, -2 }, { 0.5f, -3, -2 }, { -3, -3, -2 } };
+    r3_vertex back_v[4];
+    r3_mesh away = quad_mesh(back_v, back);
+    int32_t away_adjacency[6];
+    r3_mesh_edge away_edges[6];
+    r3_mesh_build_adjacency(&away, away_adjacency);
+    away.edge_count = r3_mesh_build_edges(&away, away_edges);
+    away.edges = away_edges;
+    reset();
+    r3_draw_mesh(&ctx, &quad, &identity);
+    memcpy(source, color, sizeof source);
+    r3_smooth_mesh_edges(&ctx, &away, &identity, source);
+    quad.edges = NULL;
+    r3_smooth_mesh_edges(&ctx, &quad, &identity, source);
+    CHECK(memcmp(color, source, sizeof source) == 0, "back faces and a mesh without edges: nothing changes");
+
+    /* the edges a mesh lists: the cube's 12 (its 6 face diagonals lie in their faces), every side of every
+       triangle without adjacency, and a fold whose two triangles share their vertices: smooth */
+    r3_mesh cube = cube_mesh();
+    static int32_t cube_adjacency[36];
+    static r3_mesh_edge cube_edges[36];
+    int unshared = r3_mesh_build_edges(&cube, cube_edges);
+    r3_mesh_build_adjacency(&cube, cube_adjacency);
+    int shared = r3_mesh_build_edges(&cube, cube_edges), smooth = 0;
+    for (int i = 0; i < shared; i++) smooth += cube_edges[i].smooth;
+    CHECK(unshared == 36 && shared == 12 && smooth == 0, "cube: 36 edges alone, 12 creases with adjacency (%d, %d, %d smooth)",
+          unshared, shared, smooth);
+    r3_vec3 fold[4] = { { -1, -1, -3 }, { 1, -1, -2 }, { 1, 1, -3 }, { -1, 1, -2 } };
+    r3_vertex fold_v[4];
+    r3_mesh folded = quad_mesh(fold_v, fold);
+    int32_t fold_adjacency[6];
+    r3_mesh_edge fold_edges[6];
+    r3_mesh_build_adjacency(&folded, fold_adjacency);
+    int fold_count = r3_mesh_build_edges(&folded, fold_edges), fold_smooth = 0;
+    for (int i = 0; i < fold_count; i++) fold_smooth += fold_edges[i].smooth;
+    CHECK(fold_count == 5 && fold_smooth == 1, "fold: 4 borders and the smooth fold (%d edges, %d smooth)", fold_count,
+          fold_smooth);
+    /* folded over so that the second triangle faces away: the smooth edge is a silhouette, and is smoothed;
+       facing the camera once more, it is not (only the fold's own edge is listed) */
+    r3_vec3 over[4] = { { -1, -1, -2 }, { 1, -1, -2.5f }, { 1, 1, -2 }, { 0.6f, -0.2f, -4 } };
+    folded = quad_mesh(fold_v, over);
+    r3_mesh_build_adjacency(&folded, fold_adjacency);
+    fold_count = r3_mesh_build_edges(&folded, fold_edges);
+    for (int i = 0; i < fold_count; i++)
+        if (fold_edges[i].smooth) folded.edges = &fold_edges[i];
+    folded.edge_count = 1;
+    reset();
+    r3_draw_mesh(&ctx, &folded, &identity);
+    memcpy(source, color, sizeof source);
+    r3_smooth_mesh_edges(&ctx, &folded, &identity, source);
+    int silhouette = 0;
+    for (int i = 0; i < W * W; i++) silhouette += color[i] != source[i];
+    CHECK(silhouette > 20, "a smooth edge at a silhouette is smoothed (%d pixels)", silhouette);
+    r3_mesh_edge *only = (r3_mesh_edge *)folded.edges;
+    only->smooth = 0; /* the same edge as a crease: smoothed whether or not the other side shows */
+    memcpy(color, source, sizeof source);
+    r3_smooth_mesh_edges(&ctx, &folded, &identity, source);
+    int as_crease = 0;
+    for (int i = 0; i < W * W; i++) as_crease += color[i] != source[i];
+    CHECK(as_crease == silhouette, "as a crease the same pixels (%d, %d)", as_crease, silhouette);
+}
+
 int main(int argc, char **argv)
 {
     const char *out = argc > 1 ? argv[1] : ".";
@@ -549,6 +692,7 @@ int main(int argc, char **argv)
     test_wireframe_quad();
     test_wireframe_cube();
     test_wireframe_on_surface(out);
+    test_smooth_edges();
     printf("%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

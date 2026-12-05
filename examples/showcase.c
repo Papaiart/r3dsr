@@ -122,6 +122,7 @@ static const r3_texture *resolve(void *user, r3_material *m)
 static r3_vertex crate_vertices[24];
 static uint16_t crate_indices[36];
 static int32_t crate_adjacency[36];
+static r3_mesh_edge crate_edges[36];
 static float crate_tangents[24 * 4];
 static r3_mesh crate;
 
@@ -155,6 +156,8 @@ static void make_crate(void)
     crate.triangle_count = 12;
     crate.texture = &wood.texture;
     r3_mesh_build_adjacency(&crate, crate_adjacency);
+    crate.edge_count = r3_mesh_build_edges(&crate, crate_edges);
+    crate.edges = crate_edges;
     r3_mesh_build_tangents(&crate, crate_tangents);
     crate.normal_map = &wood.normals;
     crate.tangents = crate_tangents;
@@ -174,6 +177,8 @@ typedef struct {
     int scratch_capacity;
     r3_vertex_light *baked; /* the static meshes' light under the scene's own lights: see bake_lighting */
     r3_vertex_light crate_light[24];
+    int32_t *adjacency;   /* the level's and the model's, for their edges */
+    r3_mesh_edge *edges;  /* the edges that show, smoothed every frame: see find_edges */
 } scene;
 
 static r3_particle fire_p[500], smoke_p[300], spark_p[300];
@@ -189,6 +194,7 @@ static float value_float(const r3_map_entity *e, const char *key, float fallback
 }
 
 static void bake_lighting(scene *s);
+static void find_edges(scene *s);
 
 static int load_scene(scene *s, const char *root)
 {
@@ -297,7 +303,31 @@ static int load_scene(scene *s, const char *root)
     d.blend = R3_BLEND_ADD;
     r3_emitter_init(&s->sparks, &d, spark_p, spark_s, 300, 23);
     bake_lighting(s);
+    find_edges(s);
     return 1;
+}
+
+/* The edges of the level and the model that can show - creases, borders, silhouettes - for the anti-aliasing
+   pass. Most of the level's triangles are cells of flat faces, whose shared edges are left out. */
+static void find_edges(scene *s)
+{
+    r3_model *models[2] = { &s->map.model, &s->suzanne };
+    int triangles = 0;
+    for (int m = 0; m < 2; m++)
+        for (int i = 0; i < models[m]->mesh_count; i++) triangles += models[m]->meshes[i].triangle_count;
+    s->adjacency = (int32_t *)malloc((size_t)triangles * 3 * sizeof *s->adjacency);
+    s->edges = (r3_mesh_edge *)malloc((size_t)triangles * 3 * sizeof *s->edges);
+    int32_t *adjacency = s->adjacency;
+    r3_mesh_edge *edges = s->edges;
+    for (int m = 0; m < 2; m++)
+        for (int i = 0; i < models[m]->mesh_count; i++) {
+            r3_mesh *mesh = &models[m]->meshes[i];
+            r3_mesh_build_adjacency(mesh, adjacency);
+            mesh->edge_count = r3_mesh_build_edges(mesh, edges);
+            mesh->edges = edges;
+            adjacency += mesh->triangle_count * 3;
+            edges += mesh->edge_count;
+        }
 }
 
 static void simulate(scene *s, float seconds)
@@ -382,6 +412,15 @@ static void render_from(scene *s, r3_context *ctx, int normal_maps, r3_vec3 eye,
 
     r3_draw_shadow_volume(ctx, &crate, &s->crate_matrix, &ctx->lights[1], 40.0f); /* the fire's light */
     r3_apply_shadows(ctx);
+
+    /* anti-aliasing of the edges that show, before anything see-through: every blend reads the frame as it was */
+    static uint16_t opaque_frame[WIDTH * HEIGHT];
+    memcpy(opaque_frame, color, sizeof opaque_frame);
+    for (int i = 0; i < world->mesh_count; i++)
+        if (world->meshes[i].blend == R3_BLEND_OPAQUE) r3_smooth_mesh_edges(ctx, &world->meshes[i], &identity, opaque_frame);
+    for (int i = 0; i < s->suzanne.mesh_count; i++)
+        r3_smooth_mesh_edges(ctx, &s->suzanne.meshes[i], &s->suzanne_matrix, opaque_frame);
+    r3_smooth_mesh_edges(ctx, &crate, &s->crate_matrix, opaque_frame);
 
     r3_emitter_draw(ctx, &s->fire);
     r3_emitter_draw(ctx, &s->sparks);
@@ -488,6 +527,8 @@ int main(int argc, char **argv)
 
     r3_map_free(&s.map);
     r3_model_free(&s.suzanne);
+    free(s.adjacency);
+    free(s.edges);
     free(s.scratch);
     printf("wrote hero.bmp, normal_maps.bmp, ui.bmp to %s\n", out);
     return 0;

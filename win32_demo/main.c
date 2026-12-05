@@ -134,6 +134,7 @@ typedef struct {
     r3_vertex vertices[24];
     uint16_t indices[36];
     int32_t adjacency[36];
+    r3_mesh_edge edges[36];
     float tangents[24 * 4];
     r3_mesh mesh;
 } cube;
@@ -168,6 +169,8 @@ static void make_cube(cube *c, surface *s)
     c->mesh.triangle_count = 12;
     c->mesh.texture = &s->texture;
     r3_mesh_build_adjacency(&c->mesh, c->adjacency);
+    c->mesh.edge_count = r3_mesh_build_edges(&c->mesh, c->edges); /* its 12 creases, for the anti-aliasing */
+    c->mesh.edges = c->edges;
     r3_mesh_build_tangents(&c->mesh, c->tangents);
     r3_mesh_build_bounds(&c->mesh); /* out of view, the crate and the floating cube are skipped whole */
     c->mesh.normal_map = &s->normals;
@@ -283,6 +286,25 @@ static int load_scene(const char *assets)
     free(obj);
     if (!ok) { snprintf(error_text, sizeof error_text, "%s: %s", model_name, p.error); return 0; }
 
+    /* the edges that can show, for the anti-aliasing: creases, borders and (on Suzanne) the silhouette; the cells
+       of the level's flat faces share edges that are left out */
+    r3_model *models[2] = { &level.model, &suzanne };
+    int triangles = 0;
+    for (int m = 0; m < 2; m++)
+        for (int i = 0; i < models[m]->mesh_count; i++) triangles += models[m]->meshes[i].triangle_count;
+    int32_t *adjacency = (int32_t *)malloc((size_t)triangles * 3 * sizeof *adjacency);
+    r3_mesh_edge *edges = (r3_mesh_edge *)malloc((size_t)triangles * 3 * sizeof *edges);
+    if (!adjacency || !edges) { snprintf(error_text, sizeof error_text, "Out of memory"); return 0; }
+    for (int m = 0; m < 2; m++)
+        for (int i = 0; i < models[m]->mesh_count; i++) {
+            r3_mesh *mesh = &models[m]->meshes[i];
+            r3_mesh_build_adjacency(mesh, adjacency);
+            mesh->edge_count = r3_mesh_build_edges(mesh, edges);
+            mesh->edges = edges;
+            adjacency += mesh->triangle_count * 3;
+            edges += mesh->edge_count;
+        }
+
     int need = level.model.max_vertex_count;
     if (suzanne.max_vertex_count > need) need = suzanne.max_vertex_count;
     if (need < 24) need = 24;
@@ -347,13 +369,14 @@ static struct {
     int show_panel, tour, normal_maps, shadows, particles, translucency, animate, lantern, moonlight, mipmaps, fog;
     int threads, vsync;
     float ambient, shadow_darkness, fov_degrees, time_scale, fog_distance;
-    int wireframe;
-} settings = { 2, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0.13f, 0.5f, 65.0f, 1.0f, 26.0f, 0 };
+    int wireframe, edge_aa;
+} settings = { 2, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0.13f, 0.5f, 65.0f, 1.0f, 26.0f, 0, 1 };
 
 static struct { r3_vec3 eye; float yaw, pitch; } camera;
 
 static int width, height;
 static uint16_t *color_buffer, *depth_buffer;
+static uint16_t *opaque_buffer; /* the opaque frame, copied band by band: what the edge anti-aliasing reads */
 static uint8_t *stencil_buffer;
 static r3_context ctx;
 static r3_ui ui;
@@ -365,8 +388,9 @@ static void set_resolution(int index)
     settings.resolution = index;
     width = resolutions[index][0];
     height = resolutions[index][1];
-    free(color_buffer); free(depth_buffer); free(stencil_buffer);
+    free(color_buffer); free(depth_buffer); free(stencil_buffer); free(opaque_buffer);
     color_buffer = (uint16_t *)malloc((size_t)width * height * sizeof *color_buffer);
+    opaque_buffer = (uint16_t *)malloc((size_t)width * height * sizeof *opaque_buffer);
     depth_buffer = (uint16_t *)malloc((size_t)width * height * sizeof *depth_buffer);
     stencil_buffer = (uint8_t *)malloc((size_t)width * height);
     r3_init(&ctx, width, height, color_buffer, depth_buffer, stencil_buffer, scratch, scratch_capacity);
@@ -424,6 +448,7 @@ static struct {
     r3_mat4 suzanne_matrix, floater_matrix;
     int fire_index;
     uint16_t clear_color;
+    int edge_aa;
 } frame;
 
 /* The meshes of a frame in drawing order (opaque first), each with room for its prepared vertices: the threads
@@ -510,6 +535,7 @@ static void prepare_frame(float t)
        what would be drawn in fog colour (and the shadows on it). Without fog there is no far plane. */
     r3_set_far_plane(&ctx, settings.fog ? settings.fog_distance : 0.0f);
     frame.clear_color = settings.fog ? haze : r3_rgb565(10, 12, 20);
+    frame.edge_aa = settings.edge_aa;
 
     float spin = settings.animate ? t * 0.5f : 0.0f;
     r3_mat4 st = r3_mat4_translation(suzanne_at.x, suzanne_at.y, suzanne_at.z);
@@ -577,6 +603,8 @@ static void prepare_items(void)
     }
 }
 
+static void wait_for_opaque(void);
+
 /* The whole frame, through a context that may be limited to a band of rows; run by every thread once the meshes
    are prepared. */
 static void draw_frame(r3_context *c)
@@ -593,7 +621,17 @@ static void draw_frame(r3_context *c)
         r3_apply_shadows(c);
     }
 
-    /* 3. everything see-through */
+    /* 3. edge anti-aliasing: every band copies its rows of the opaque frame, all wait for each other (an edge
+       pixel blends with the row next to it, which may be another band's), then each smooths its own rows */
+    if (frame.edge_aa) {
+        size_t from = (size_t)c->band_begin * (size_t)width, count = (size_t)(c->band_end - c->band_begin) * (size_t)width;
+        memcpy(opaque_buffer + from, color_buffer + from, count * sizeof *color_buffer);
+        wait_for_opaque();
+        for (int i = 0; i < opaque_count; i++)
+            r3_smooth_prepared_mesh_edges(c, &items[i].mesh, items[i].vertices, opaque_buffer);
+    }
+
+    /* 4. everything see-through */
     if (settings.particles) {
         r3_emitter_draw_prepared(c, &fire);
         r3_emitter_draw_prepared(c, &sparks);
@@ -601,7 +639,7 @@ static void draw_frame(r3_context *c)
     }
     for (int i = opaque_count; i < item_count; i++) r3_draw_prepared_mesh(c, &items[i].mesh, items[i].vertices);
 
-    /* 4. wireframe: the edges of every mesh over it, and the point lights as crosses seen through everything */
+    /* 5. wireframe: the edges of every mesh over it, and the point lights as crosses seen through everything */
     if (settings.wireframe) {
         r3_line_style edges = { 0 };
         edges.color = r3_rgb565(90, 255, 160);
@@ -638,6 +676,14 @@ static int worker_count; /* threads besides the main one */
 static char threads_label[32];
 static volatile LONG preparing; /* threads still in the geometry phase */
 static HANDLE prepared;         /* set when the last one is through */
+static volatile LONG drawing_opaque; /* bands still drawing their opaque rows, before the edges are smoothed */
+static HANDLE opaque_drawn;          /* set when the last one is through */
+
+static void wait_for_opaque(void)
+{
+    if (InterlockedDecrement(&drawing_opaque) == 0) SetEvent(opaque_drawn);
+    else WaitForSingleObject(opaque_drawn, INFINITE);
+}
 
 /* the geometry phase, then wait for everyone's meshes before drawing from them */
 static void prepare_items_together(void)
@@ -666,6 +712,7 @@ static void start_workers(void)
     int cores = (int)info.dwNumberOfProcessors;
     allocate_items();
     prepared = CreateEventA(NULL, TRUE, FALSE, NULL);
+    opaque_drawn = CreateEventA(NULL, TRUE, FALSE, NULL);
     worker_count = cores - 1 < 0 ? 0 : cores - 1 > MAX_WORKERS ? MAX_WORKERS : cores - 1;
     for (int i = 0; i < worker_count; i++) {
         struct worker *w = &workers[i];
@@ -687,6 +734,8 @@ static void render_scene(float t)
     next_item = 0;
     preparing = bands;
     ResetEvent(prepared);
+    drawing_opaque = bands;
+    ResetEvent(opaque_drawn);
     HANDLE done[MAX_WORKERS];
     for (int i = 0; i < bands - 1; i++) {
         struct worker *w = &workers[i];
@@ -817,6 +866,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM l
         case 'L': settings.lantern = !settings.lantern; break;
         case 'T': settings.tour = !settings.tour; break;
         case 'X': settings.wireframe = !settings.wireframe; break;
+        case 'G': settings.edge_aa = !settings.edge_aa; break;
         default:
             if (wp >= '1' && wp < '1' + RESOLUTION_COUNT) pending_resolution = (int)(wp - '1');
         }
@@ -917,6 +967,7 @@ static void draw_ui(double frame_ms, double render_ms, double fps)
         r3_ui_checkbox(&ui, "Particles", &settings.particles);
         r3_ui_checkbox(&ui, "Glass (alpha)", &settings.translucency);
         r3_ui_checkbox(&ui, "Wireframe", &settings.wireframe);
+        r3_ui_checkbox(&ui, "Edge anti-aliasing", &settings.edge_aa);
         r3_ui_panel_end(&ui);
 
         r3_ui_panel_begin(&ui, "Scene", width - margin - panel_width, margin, panel_width, 0);
@@ -998,6 +1049,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
 
     /* r3dsr_win32_demo --capture: no window; renders one tour frame at every resolution, writes
        capture_<w>x<h>.bmp and capture.txt (milliseconds per frame) next to the exe, and exits. */
+    if (strstr(command_line, "--no-edge-aa")) settings.edge_aa = 0; /* starts with it off; for timing both ways */
     if (strstr(command_line, "--capture")) {
         for (int i = 0; i < 150; i++) {
             r3_emitter_update(&fire, 1.0f / 60.0f);

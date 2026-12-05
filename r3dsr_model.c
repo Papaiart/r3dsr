@@ -375,6 +375,8 @@ int r3i_finish(r3i_builder *b, r3_model *model, const char **strings)
         mesh->normal_map = b->materials[source->material].normal_map;
         mesh->tangents = NULL;
         mesh->lighting = NULL;
+        mesh->edges = NULL;
+        mesh->edge_count = 0;
         if (mesh->normal_map) {
             float *own = tangents + source->first_vertex * 4;
             r3_mesh_build_tangents(mesh, own);

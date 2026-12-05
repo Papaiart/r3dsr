@@ -61,6 +61,14 @@ typedef struct {
     float diffuse_r, diffuse_g, diffuse_b, slope_u, slope_v; /* normal-mapped meshes only */
 } r3_vertex_light;
 
+/* An edge for r3_smooth_mesh_edges to smooth, from r3_mesh_build_edges. */
+typedef struct {
+    int32_t triangle; /* the edge runs from this triangle's corner `side` to its next corner */
+    int32_t neighbor; /* the triangle on the other side of it, or -1 at the mesh's border */
+    uint8_t side;     /* 0, 1 or 2 */
+    uint8_t smooth;   /* 1: the shading carries on across it, so it shows only where it is a silhouette */
+} r3_mesh_edge;
+
 typedef struct {
     const r3_vertex *vertices;
     const uint16_t *indices;
@@ -88,6 +96,10 @@ typedef struct {
        map (on or off) stay what they were at the bake. Bake again when one of them changes, or set NULL to light
        every frame, as meshes written before this field existed do. Static scenery under static lights. */
     const r3_vertex_light *lighting;
+    /* The edges r3_smooth_mesh_edges smooths, from r3_mesh_build_edges. NULL (as meshes written before these
+       fields existed have): nothing to smooth. */
+    const r3_mesh_edge *edges;
+    int edge_count;
 } r3_mesh;
 
 /* A camera-facing square, drawn by r3_draw_sprites: particles, glows, distant foliage. */
@@ -283,6 +295,35 @@ void r3_draw_lines(r3_context *ctx, const r3_vec3 *points, int line_count, const
 void r3_draw_mesh_wireframe(r3_context *ctx, const r3_mesh *mesh, const r3_mat4 *model, const r3_line_style *style);
 void r3_draw_prepared_mesh_wireframe(r3_context *ctx, const r3_mesh *mesh, const r3_clip_vertex *vertices,
                                      const r3_line_style *style);
+
+/*
+ * Anti-aliasing of the edges that show: silhouettes, creases and the borders of meshes. Along each edge, the pixel
+ * of every column (every row, for edges steeper than 45 degrees) nearest the edge is blended with its neighbour
+ * across it by how much of the pixel lies past the edge, 0 to a half: a box filter, exact for a straight edge.
+ * Depth tested like a wireframe edge, so hidden edges leave the picture alone; writes no depth. The inside of
+ * every face, textures and normal maps included, stays as it was, and the work grows with the edges on screen,
+ * not with the pixels. Call it for the opaque meshes after r3_apply_shadows and before anything see-through,
+ * which would otherwise be blended across too. mesh->edges lists the edges (r3_mesh_build_edges).
+ * source: the colour buffer as it was before the first call of the frame, the caller's copy of the same size.
+ * Every blend reads it, so edges close together, and an edge two meshes both have (a wall's border where it
+ * stands on the floor), give the same pixels in any order. With bands: each band copies its own rows into it, all
+ * bands wait for each other, then each smooths; the pixels are those of one context. NULL reads the colour
+ * buffer itself as the pass changes it: no copy, but an edge two meshes have is blended twice, and bands no longer
+ * give the pixels of one context (a band reads the rows next to it while their own band may be changing them).
+ * The first form transforms the vertices its edges need into the scratch, like r3_draw_mesh; the prepared one
+ * reads the vertices of r3_prepare_mesh instead.
+ */
+void r3_smooth_mesh_edges(r3_context *ctx, const r3_mesh *mesh, const r3_mat4 *model, const uint16_t *source);
+void r3_smooth_prepared_mesh_edges(r3_context *ctx, const r3_mesh *mesh, const r3_clip_vertex *vertices,
+                                   const uint16_t *source);
+/*
+ * The edges of a mesh that can show, for r3_smooth_mesh_edges, into edges (room for 3 * triangle_count of them);
+ * returns how many. Set mesh->edges and mesh->edge_count to them. With mesh->adjacency (r3_mesh_build_adjacency)
+ * each edge is listed once; one between two triangles in the same plane is left out, as nothing shows there; one
+ * whose two triangles have the same normals at both its ends is smooth (shading carries on across it). Without
+ * adjacency every edge of every triangle is listed as a border. Build again when the vertices change.
+ */
+int r3_mesh_build_edges(const r3_mesh *mesh, r3_mesh_edge *edges);
 /* 2D: a line in pixels from x0, y0 to x1, y1, both ends included, clipped to the buffer, over whatever is there
    (no depth), like r3_fill_rect. alpha 255 = solid. */
 void r3_draw_line_2d(r3_context *ctx, int x0, int y0, int x1, int y1, uint16_t color, uint8_t alpha);

@@ -1982,6 +1982,8 @@ typedef struct {
     int fogged;
     uint32_t fog_target;
     float fog_scale, fog_offset;
+    int smoothing;          /* r3_smooth_mesh_edges: blend across the edge instead of drawing it */
+    const uint16_t *source; /* smoothing: the colours before the pass, or NULL for the colour buffer itself */
 } line_state;
 
 /* 0 when the style draws nothing */
@@ -1991,6 +1993,8 @@ static int line_setup(r3_context *ctx, const r3_line_style *style, line_state *l
     ls->blend = style->blend;
     ls->opacity = 256 - unit_256(style->transparency);
     ls->depth_tested = !style->always_visible;
+    ls->smoothing = 0;
+    ls->source = NULL;
     if (style->blend != R3_BLEND_OPAQUE) {
         if (ls->opacity == 0) return 0;
         ls->phase = ctx->blend_phase++; /* before any band test: every band must count the same draws */
@@ -2014,20 +2018,26 @@ typedef struct {
    plane changes without bound across the pixel, cannot pull the line through what is in front of it. What is
    left - rounding, and lines lying on surfaces they know nothing of - slack of 1/128 of the depth takes up: a line
    wins a near tie, so lines drawn onto a surface stay visible, unless they see it at a grazing angle. */
+static int line_hidden(const r3_context *ctx, size_t index, int x, int y, float inv_w, const edge_face *faces,
+                       int face_count)
+{
+    float tested = inv_w, px = (float)x + 0.5f, py = (float)y + 0.5f;
+    for (int i = 0; i < face_count; i++) {
+        const edge_face *f = &faces[i];
+        float there = f->plane[0] * px + f->plane[1] * py + f->plane[2];
+        there = there < f->lowest ? f->lowest : there > f->highest ? f->highest : there; /* NaN stays NaN */
+        if (there > tested) tested = there;
+    }
+    uint32_t z = (uint32_t)(tested * ctx->depth_scale) >> DEPTH_SHIFT;
+    return z + (z >> 7) + 1 < ctx->depth[index];
+}
+
 static void line_pixel(r3_context *ctx, const line_state *ls, int x, int y, float inv_w, const edge_face *faces,
                        int face_count)
 {
     size_t index = (size_t)y * (size_t)ctx->width + (size_t)x;
     if (ls->depth_tested) {
-        float tested = inv_w, px = (float)x + 0.5f, py = (float)y + 0.5f;
-        for (int i = 0; i < face_count; i++) {
-            const edge_face *f = &faces[i];
-            float there = f->plane[0] * px + f->plane[1] * py + f->plane[2];
-            there = there < f->lowest ? f->lowest : there > f->highest ? f->highest : there; /* NaN stays NaN */
-            if (there > tested) tested = there;
-        }
-        uint32_t z = (uint32_t)(tested * ctx->depth_scale) >> DEPTH_SHIFT;
-        if (z + (z >> 7) + 1 < ctx->depth[index]) return;
+        if (line_hidden(ctx, index, x, y, inv_w, faces, face_count)) return;
         uint32_t own = (uint32_t)(inv_w * ctx->depth_scale) >> DEPTH_SHIFT;
         if (ls->blend == R3_BLEND_OPAQUE && own > ctx->depth[index]) ctx->depth[index] = (uint16_t)own;
     }
@@ -2037,6 +2047,36 @@ static void line_pixel(r3_context *ctx, const line_state *ls, int x, int y, floa
         c = fog_pixel(c, (int)(fog_amount(1.0f / inv_w, ls->fog_scale, ls->fog_offset) >> 16), ls->fog_target, threshold);
     uint16_t *pixel = ctx->color + index;
     *pixel = ls->blend == R3_BLEND_OPAQUE ? c : blend_pixel(c, *pixel, ls->opacity, ls->blend, threshold);
+}
+
+/* Edge anti-aliasing at the pixel of a column (x_major) or row nearest the edge. offset: where the edge crosses
+   the column (row), from the pixel's centre, -0.5 .. 0.5. The pixel reaches 0.5 - |offset| past the edge: that
+   much of it is the neighbour's side, and it takes that much of the neighbour's colour. Both colours come from
+   source when there is one, so the pixel comes out the same whatever was smoothed before it. */
+static void smooth_pixel(r3_context *ctx, const line_state *ls, int x, int y, float inv_w, const edge_face *faces,
+                         int face_count, float offset, int x_major)
+{
+    int weight = (int)((0.5f - fabsf(offset)) * 256.0f + 0.5f);
+    if (!(weight > 0)) return;
+    size_t index = (size_t)y * (size_t)ctx->width + (size_t)x;
+    if (line_hidden(ctx, index, x, y, inv_w, faces, face_count)) return;
+    const uint16_t *from = ls->source ? ls->source : ctx->color;
+    int step = offset < 0.0f ? -1 : 1;
+    if (offset == 0.0f) {
+        /* the edge runs through the centre, and the fill's tie rule gave the pixel to one side: blend with the
+           other, the neighbour that does not look like it (the one below or right, if both or neither do) */
+        int bx = x_major ? x : x - 1, by = x_major ? y - 1 : y;
+        if (bx >= 0 && by >= 0 && from[(size_t)by * (size_t)ctx->width + (size_t)bx] != from[index]) {
+            int ax = x_major ? x : x + 1, ay = x_major ? y + 1 : y;
+            if (ax >= ctx->width || ay >= ctx->height || from[(size_t)ay * (size_t)ctx->width + (size_t)ax] == from[index])
+                step = -1;
+        }
+    }
+    int nx = x_major ? x : x + step, ny = x_major ? y + step : y;
+    if (nx < 0 || ny < 0 || nx >= ctx->width || ny >= ctx->height) return;
+    int threshold = dither[(y + (int)(ls->phase >> 2)) & 3][(x + (int)ls->phase) & 3];
+    ctx->color[index] = blend_pixel(from[(size_t)ny * (size_t)ctx->width + (size_t)nx], from[index], weight,
+                                    R3_BLEND_ALPHA, threshold);
 }
 
 /* A line from a to b between clip positions: clipped to the view, then one pixel per column (per row, for lines
@@ -2103,7 +2143,12 @@ static void draw_clip_line(r3_context *ctx, const line_state *ls, const r3_clip_
         if (!(minor >= 0.0f && minor < minor_limit)) continue;
         int n = (int)minor;
         float inv_w = inv_w0 + along * inv_w_slope;
-        if (x_major) {
+        if (ls->smoothing) {
+            if (x_major && (n < ctx->band_begin || n >= ctx->band_end)) continue;
+            float offset = minor - (float)n - 0.5f;
+            if (x_major) smooth_pixel(ctx, ls, m, n, inv_w, faces, face_count, offset, 1);
+            else smooth_pixel(ctx, ls, n, m, inv_w, faces, face_count, offset, 0);
+        } else if (x_major) {
             if (n < ctx->band_begin || n >= ctx->band_end) continue;
             line_pixel(ctx, ls, m, n, inv_w, faces, face_count);
         } else {
@@ -2241,6 +2286,188 @@ void r3_draw_prepared_mesh_wireframe(r3_context *ctx, const r3_mesh *mesh, const
                                      const r3_line_style *style)
 {
     draw_wireframe(ctx, mesh, vertices, style);
+}
+
+/* ---- Edge anti-aliasing ---- */
+
+static r3_vec3 triangle_normal(const r3_mesh *mesh, int t)
+{
+    const uint16_t *i = &mesh->indices[t * 3];
+    r3_vec3 a = mesh->vertices[i[0]].position, b = mesh->vertices[i[1]].position, c = mesh->vertices[i[2]].position;
+    return r3_vec3_normalize(cross(sub(b, a), sub(c, a)));
+}
+
+/* whether triangle n has the normals of triangle t at both ends of t's edge side */
+static int same_normals(const r3_mesh *mesh, int t, int side, int n)
+{
+    const r3_vertex *v = mesh->vertices;
+    const r3_vertex *a = &v[mesh->indices[t * 3 + side]], *b = &v[mesh->indices[t * 3 + (side + 1) % 3]];
+    int found = 0;
+    for (int k = 0; k < 3; k++) {
+        const r3_vertex *o = &v[mesh->indices[n * 3 + k]];
+        const r3_vertex *mine = same_position(o->position, a->position) ? a : same_position(o->position, b->position) ? b : NULL;
+        if (!mine) continue;
+        if (o->normal.x != mine->normal.x || o->normal.y != mine->normal.y || o->normal.z != mine->normal.z) return 0;
+        found++;
+    }
+    return found == 2;
+}
+
+int r3_mesh_build_edges(const r3_mesh *mesh, r3_mesh_edge *edges)
+{
+    const int32_t *adjacency = mesh->adjacency;
+    int count = 0;
+    for (int t = 0; t < mesh->triangle_count; t++)
+        for (int side = 0; side < 3; side++) {
+            int n = adjacency ? adjacency[t * 3 + side] : -1, smooth = 0;
+            if (n >= 0) {
+                int mutual = adjacency[n * 3] == t || adjacency[n * 3 + 1] == t || adjacency[n * 3 + 2] == t;
+                if (!mutual) {
+                    n = -1; /* more than two triangles on the edge: each lists it as its own border */
+                } else {
+                    if (n < t) continue; /* listed by n */
+                    /* same plane, same side: nothing changes across the edge, even at a silhouette */
+                    if (dot(triangle_normal(mesh, t), triangle_normal(mesh, n)) > 0.999f) continue;
+                    smooth = same_normals(mesh, t, side, n);
+                }
+            }
+            r3_mesh_edge *e = &edges[count++];
+            e->triangle = t;
+            e->neighbor = n;
+            e->side = (uint8_t)side;
+            e->smooth = (uint8_t)smooth;
+        }
+    return count;
+}
+
+/* Whether the fill draws triangle t of prepared vertices: not wholly outside the view, and facing the camera as
+   the fill decides it - by its area on screen when it needs no clipping at the near plane, else by its plane. */
+static int prepared_triangle_shown(const r3_context *ctx, const r3_mesh *mesh, const r3_clip_vertex *vertices, int t)
+{
+    const uint16_t *i = &mesh->indices[t * 3];
+    const r3_clip_vertex *a = &vertices[i[0]], *b = &vertices[i[1]], *c = &vertices[i[2]];
+    if (a->outcode & b->outcode & c->outcode) return 0;
+    if (!((a->outcode | b->outcode | c->outcode) & (1 << PLANE_NEAR))) {
+        float area = 0.0f; /* polygon_area's sum, in its order */
+        area += a->screen_x * b->screen_y - b->screen_x * a->screen_y;
+        area += b->screen_x * c->screen_y - c->screen_x * b->screen_y;
+        area += c->screen_x * a->screen_y - a->screen_x * c->screen_y;
+        return area < 0.0f;
+    }
+    edge_face unused;
+    return triangle_face(ctx, a, b, c, &unused) > 0.0f;
+}
+
+/* Without prepared vertices: whether triangle t faces the camera, from the mesh's own positions and the camera
+   placed in the mesh's space (eye), so that triangles facing away cost no transform. flip: -1 when the model
+   matrix mirrors, which turns every winding around. Edge-on triangles may come out either way. */
+static int own_triangle_faces(const r3_mesh *mesh, int t, r3_vec3 eye, float flip)
+{
+    const uint16_t *i = &mesh->indices[t * 3];
+    r3_vec3 a = mesh->vertices[i[0]].position, b = mesh->vertices[i[1]].position, c = mesh->vertices[i[2]].position;
+    return dot(cross(sub(b, a), sub(c, a)), sub(eye, a)) * flip > 0.0f;
+}
+
+static void clip_vertex_of(const r3_context *ctx, const r3_mat4 *model, r3_vec3 position, r3_clip_vertex *out)
+{
+    to_clip(ctx, transform_point(model, position), out);
+    if (!(out->outcode & (1 << PLANE_NEAR))) {
+        screen_vertex s;
+        project_position(ctx, out, &s);
+        out->screen_x = s.x;
+        out->screen_y = s.y;
+        out->inv_w = s.attr[ATTR_INV_W];
+    }
+}
+
+/* prepared: the vertices of r3_prepare_mesh; otherwise model places the mesh, and the vertices of the edges that
+   show are transformed as they are needed */
+static void smooth_edges(r3_context *ctx, const r3_mesh *mesh, const r3_clip_vertex *prepared, const r3_mat4 *model,
+                         const uint16_t *source)
+{
+    line_state ls;
+    memset(&ls, 0, sizeof ls);
+    ls.depth_tested = 1;
+    ls.phase = ctx->blend_phase;
+    ls.smoothing = 1;
+    ls.source = source;
+    r3_vec3 eye = r3_vec3_make(0, 0, 0);
+    float flip = 1.0f;
+    if (!prepared) {
+        r3_mat4 placed = r3_mat4_multiply(&ctx->view, model), back = r3_mat4_inverse_affine(&placed);
+        eye = transform_point(&back, eye);
+        const float *e = placed.m;
+        float det = e[0] * (e[5] * e[10] - e[9] * e[6]) - e[4] * (e[1] * e[10] - e[9] * e[2]) +
+                    e[8] * (e[1] * e[6] - e[5] * e[2]);
+        if (det < 0.0f) flip = -1.0f;
+    }
+    const int banded = ctx->band_begin > 0 || ctx->band_end < ctx->height;
+    for (int k = 0; k < mesh->edge_count; k++) {
+        const r3_mesh_edge *e = &mesh->edges[k];
+        const uint16_t *idx = &mesh->indices[e->triangle * 3];
+        int shown[2] = { e->triangle, e->neighbor };
+        for (int s = 0; s < 2; s++)
+            if (shown[s] >= 0 && !(prepared ? prepared_triangle_shown(ctx, mesh, prepared, shown[s])
+                                             : own_triangle_faces(mesh, shown[s], eye, flip)))
+                shown[s] = -1;
+        if (shown[0] < 0 && shown[1] < 0) continue;
+        if (shown[0] >= 0 && shown[1] >= 0 && e->smooth) continue; /* no silhouette, and the shading carries on */
+        /* the edge's ends, then the corners of the triangles that show (3 more at most: the edge is two of each) */
+        r3_clip_vertex own[6];
+        const r3_clip_vertex *p, *q;
+        if (prepared) {
+            p = &prepared[idx[e->side]];
+            q = &prepared[idx[(e->side + 1) % 3]];
+        } else {
+            clip_vertex_of(ctx, model, mesh->vertices[idx[e->side]].position, &own[0]);
+            clip_vertex_of(ctx, model, mesh->vertices[idx[(e->side + 1) % 3]].position, &own[1]);
+            p = &own[0];
+            q = &own[1];
+        }
+        if (p->outcode & q->outcode) continue;
+        if (banded && !((p->outcode | q->outcode) & (1 << PLANE_NEAR))) {
+            /* the edge's rows, give or take one, as draw_clip_line walks them */
+            float top = p->screen_y < q->screen_y ? p->screen_y : q->screen_y;
+            float bottom = p->screen_y < q->screen_y ? q->screen_y : p->screen_y;
+            if (bottom < (float)ctx->band_begin - 1.0f || top > (float)ctx->band_end + 1.0f) continue;
+        }
+        edge_face faces[2];
+        int face_count = 0;
+        for (int s = 0; s < 2; s++) {
+            if (shown[s] < 0) continue;
+            const uint16_t *t = &mesh->indices[shown[s] * 3];
+            const r3_clip_vertex *corner[3];
+            for (int j = 0; j < 3; j++) {
+                if (prepared) {
+                    corner[j] = &prepared[t[j]];
+                } else {
+                    r3_vec3 at = mesh->vertices[t[j]].position;
+                    if (same_position(at, mesh->vertices[idx[e->side]].position)) corner[j] = p;
+                    else if (same_position(at, mesh->vertices[idx[(e->side + 1) % 3]].position)) corner[j] = q;
+                    else {
+                        clip_vertex_of(ctx, model, at, &own[2 + s]);
+                        corner[j] = &own[2 + s];
+                    }
+                }
+            }
+            if (plane_valid(triangle_face(ctx, corner[0], corner[1], corner[2], &faces[face_count]))) face_count++;
+        }
+        draw_clip_line(ctx, &ls, p, q, faces, face_count);
+    }
+}
+
+void r3_smooth_mesh_edges(r3_context *ctx, const r3_mesh *mesh, const r3_mat4 *model, const uint16_t *source)
+{
+    if (!mesh->edges || mesh->edge_count <= 0) return;
+    if (mesh_outside(ctx, mesh, model)) return;
+    smooth_edges(ctx, mesh, NULL, model, source);
+}
+
+void r3_smooth_prepared_mesh_edges(r3_context *ctx, const r3_mesh *mesh, const r3_clip_vertex *vertices,
+                                   const uint16_t *source)
+{
+    if (!mesh->edges || mesh->edge_count <= 0) return;
+    smooth_edges(ctx, mesh, vertices, NULL, source);
 }
 
 void r3_draw_line_2d(r3_context *ctx, int x0, int y0, int x1, int y1, uint16_t color, uint8_t alpha)

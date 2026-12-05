@@ -7,7 +7,7 @@ OBJ model, fire, smoke and sparks](docs/images/hero.png)
 
 *A level loaded from a Quake `.map` file, drawn by R3DSR at 480 x 270 in RGB565 (shown at 2x): normal-mapped
 walls and floor, an alpha-cut grate, a glass pane, Blender's Suzanne from an OBJ, a crate, fire, smoke and
-sparks. One frame takes about 3.3 ms on one core of a desktop CPU. Rendered by [examples/showcase.c](examples/showcase.c).*
+sparks, with the edges anti-aliased. One frame takes about 3.5 ms on one core of a desktop CPU. Rendered by [examples/showcase.c](examples/showcase.c).*
 
 R3DSR draws into a 16-bit colour buffer that you own and copy to the screen however your platform does it. It
 allocates nothing, does no I/O and needs only the C standard library, so the same code runs on a PC, in a
@@ -27,6 +27,8 @@ browser, on a handheld, a microcontroller with an FPU or a homebrew console ([do
 - Camera-facing sprites and allocation-free particle emitters (fire, smoke, sparks, dust)
 - Lines and wireframes: depth-tested, fogged 3D lines, mesh edges that stay on their own surface even at grazing
   angles, and 2D lines
+- Edge anti-aliasing for a few percent of the frame: silhouettes and creases blended by the exact coverage of each
+  edge pixel, while textures stay sharp
 - An immediate-mode UI: panels, buttons, checkboxes, sliders, progress bars and HUD text in a built-in font,
   driven by mouse or by keyboard and gamepad
 - Optional loaders: **Wavefront OBJ + MTL**, **Quake `.map`** (Quake, Quake 2/3, Valve 220) and **IQM** with
@@ -308,6 +310,41 @@ that two triangles share is drawn twice, which shows on ALPHA and ADD wireframes
 reads the vertices of `r3_prepare_mesh`, for drawing in bands. In the Windows demo (X key) the wireframe over the
 whole level, 11 000 triangles, adds about 1.3 ms to a frame at 320 x 180 on one thread, and 0.6 ms on 16.
 
+## Edge anti-aliasing
+
+```c
+static int32_t adjacency[3 * TRIANGLES];
+static r3_mesh_edge edges[3 * TRIANGLES];
+r3_mesh_build_adjacency(&mesh, adjacency);                  /* once, at load */
+mesh.edge_count = r3_mesh_build_edges(&mesh, edges);
+mesh.edges = edges;
+
+/* every frame: the opaque meshes, r3_apply_shadows, then */
+memcpy(opaque_frame, color, sizeof opaque_frame);           /* what every blend reads */
+r3_smooth_mesh_edges(&ctx, &mesh, &model_matrix, opaque_frame);
+/* ... and only then sprites, glass and the rest */
+```
+
+The jagged steps of a software renderer sit on the edges of triangles, and the renderer knows exactly where those
+are. So instead of filtering the whole picture (FXAA and its kin, which here cost a whole frame again and blur the
+textures), `r3_smooth_mesh_edges` walks the edges that show, like a wireframe: one pixel per column (per row, when
+steeper than 45 degrees), the one nearest the edge, blended with its neighbour across the edge by the share of the
+pixel that lies past it. For a straight edge that is the exact coverage of a box filter. It is depth tested like a
+wireframe edge, so hidden edges change nothing, and it writes no depth. The idea is Emil Persson's GPAA tech demo.
+
+`r3_mesh_build_edges` lists, once per mesh, the edges that can show: where two triangles meet in one plane there is
+nothing to smooth, and where they share their normals (a smooth model like Suzanne) only the silhouette shows. In
+the showcase that leaves 1 012 of the level's edges, and the pass adds about 0.25 ms to its 3.3 ms frame (8%):
+the triangles facing away are judged in the mesh's own space, so only the edges that show are transformed.
+`r3_smooth_prepared_mesh_edges` reads the vertices of `r3_prepare_mesh` instead.
+
+Every blend reads the frame as it was before the pass (`source`, the caller's copy), so an edge two meshes both
+have - a wall's border where it stands on the floor - is smoothed once, and the order does not matter. In bands:
+each band copies its own rows into the copy after its opaque meshes, the threads wait for each other, then each
+smooths its band; the pixels are those of one thread. `NULL` reads the colour buffer itself, which saves the copy
+on one thread at the price of blending such shared edges twice. Edges of alpha-cut texels (a grate's bars) are
+not geometry and stay as the mipmaps leave them; things thinner than a pixel stay broken up.
+
 ## UI
 
 `r3dsr_ui.h` is an immediate-mode UI drawn after the 3D scene. Widgets are called every frame and answer at once;
@@ -391,7 +428,8 @@ faster step by step, the Win32 demo by resolution, and the eleven ideas tried, k
 
 `ctest` runs nine programs: the loaders against real exporter files plus fuzzing, blending and particles,
 normal mapping against plain Lambert, mipmap building and which level each surface reads, fog in every blend mode
-and across a slanted wall, the pixels of lines and wireframes with their clipping and depth tests, the far plane
+and across a slanted wall, the pixels of lines and wireframes with their clipping and depth tests, edge
+anti-aliasing against the coverage worked out by hand, the far plane
 and thousands of meshes under random matrices drawn with and without their bounds, a full scene
 drawn in bands against the same scene drawn whole, and every UI widget by mouse and by keys. Their expected values are worked
 out by hand, not recorded from the renderer, and each test was checked by breaking the code it guards. To check
