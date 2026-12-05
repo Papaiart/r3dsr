@@ -1,6 +1,6 @@
 /*
- * R3D Windows demo - a real-time, interactive tour of what the R3D software renderer does, in a plain Win32
- * window. Not part of the engine: it only uses the public headers and links r3d::model.
+ * R3DSR Windows demo - a real-time, interactive tour of what the R3DSR software renderer does, in a plain Win32
+ * window. Not part of the engine: it only uses the public headers and links r3dsr::model.
  *
  *   - a level loaded from a Quake .map (Valve 220) with normal-mapped brick, tile and stone
  *   - Blender's Suzanne from an OBJ, turning on its pedestal, lit per vertex
@@ -26,11 +26,11 @@
 #include <windows.h>
 #include <dwmapi.h>
 
-#include "r3d.h"
-#include "r3d_model.h"
-#include "r3d_particles.h"
-#include "r3d_ui.h"
-#include "r3d_bmp.h"
+#include "r3dsr.h"
+#include "r3dsr_model.h"
+#include "r3dsr_particles.h"
+#include "r3dsr_ui.h"
+#include "r3dsr_bmp.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -773,7 +773,7 @@ static void take_screenshot(void)
     char path[MAX_PATH + 64];
     SYSTEMTIME now;
     GetLocalTime(&now);
-    snprintf(path, sizeof path, "%s\\r3d_%04d%02d%02d_%02d%02d%02d_%dx%d.bmp", exe_folder, now.wYear, now.wMonth, now.wDay,
+    snprintf(path, sizeof path, "%s\\r3dsr_%04d%02d%02d_%02d%02d%02d_%dx%d.bmp", exe_folder, now.wYear, now.wMonth, now.wDay,
              now.wHour, now.wMinute, now.wSecond, width, height);
     save_bmp_565(path, color_buffer, width, height);
 }
@@ -901,7 +901,7 @@ static void draw_ui(double frame_ms, double render_ms, double fps)
     /* two narrow panels, left and right, so they fit even at 320x180 */
     if (settings.show_panel) {
         int panel_width = 150 * s, margin = 4 * s;
-        r3_ui_panel_begin(&ui, "R3D renderer", margin, margin, panel_width, 0);
+        r3_ui_panel_begin(&ui, "R3DSR renderer", margin, margin, panel_width, 0);
         r3_ui_label(&ui, "%dx%d RGB565", width, height);
         r3_ui_label(&ui, "%.0f fps, %.2f ms", fps, render_ms);
         r3_ui_label(&ui, "%d tris, %d lights", triangles_drawn, ctx.light_count);
@@ -933,7 +933,7 @@ static void draw_ui(double frame_ms, double render_ms, double fps)
         if (r3_ui_button(&ui, "Quit")) running = 0;
         r3_ui_panel_end(&ui);
     } else {
-        r3_ui_text(&ui, 6 * s, 6 * s, gold, "R3D  %dx%d  %.0f fps  %.2f ms", width, height, fps, render_ms);
+        r3_ui_text(&ui, 6 * s, 6 * s, gold, "R3DSR  %dx%d  %.0f fps  %.2f ms", width, height, fps, render_ms);
     }
     const char *help = "F1 panel  RMB+WASD/QE fly  1-6 resolution  N/M/F/J/V/H/P/L/T/X toggles  Esc quit";
     if (r3_ui_text_width(&ui, help) + 12 * s <= width) r3_ui_text(&ui, 6 * s, height - line - 4 * s, dim, "%s", help);
@@ -989,14 +989,14 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
     make_cube(&crate, &wood);
     make_cube(&floater, &metal);
     if (!load_scene(assets)) {
-        MessageBoxA(NULL, error_text, "R3D demo", MB_ICONERROR);
+        MessageBoxA(NULL, error_text, "R3DSR demo", MB_ICONERROR);
         return 1;
     }
     camera_look_at(start_eye, suzanne_at);
     set_resolution(settings.resolution);
     start_workers();
 
-    /* r3d_win32_demo --capture: no window; renders one tour frame at every resolution, writes
+    /* r3dsr_win32_demo --capture: no window; renders one tour frame at every resolution, writes
        capture_<w>x<h>.bmp and capture.txt (milliseconds per frame) next to the exe, and exits. */
     if (strstr(command_line, "--capture")) {
         for (int i = 0; i < 150; i++) {
@@ -1049,13 +1049,13 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
     wc.hInstance = instance;
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
     wc.hIcon = LoadIcon(NULL, IDI_APPLICATION);
-    wc.lpszClassName = "R3DDemo";
+    wc.lpszClassName = "R3DSRDemo";
     RegisterClassA(&wc);
 
     RECT r = { 0, 0, 1280, 720 };
     DWORD style = WS_OVERLAPPEDWINDOW;
     AdjustWindowRect(&r, style, FALSE);
-    window = CreateWindowA("R3DDemo", "R3D - Windows demo", style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left,
+    window = CreateWindowA("R3DSRDemo", "R3DSR - Windows demo", style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left,
                            r.bottom - r.top, NULL, NULL, instance, NULL);
     ShowWindow(window, show);
 
@@ -1116,7 +1116,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
             fps = fps_frames / (now - fps_clock);
             fps_frames = 0;
             fps_clock = now;
-            snprintf(title, sizeof title, "R3D - Windows demo  |  %dx%d  |  %.0f fps  |  %.2f ms render", width, height, fps, render_ms);
+            snprintf(title, sizeof title, "R3DSR - Windows demo  |  %dx%d  |  %.0f fps  |  %.2f ms render", width, height, fps, render_ms);
             SetWindowTextA(window, title);
         }
     }

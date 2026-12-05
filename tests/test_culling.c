@@ -1,5 +1,5 @@
 /*
- * R3D render engine - https://github.com/Papaiart/r3d
+ * R3DSR render engine - https://github.com/Papaiart/r3dsr
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
  */
 /*
@@ -12,7 +12,7 @@
  *
  * The output folder receives a floor cut by the far plane (culling.bmp) for eyeballing.
  */
-#include "r3d.h"
+#include "r3dsr.h"
 #include "test_util.h"
 
 #define PI 3.14159265358979f

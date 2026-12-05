@@ -1,5 +1,5 @@
 /*
- * R3D render engine - https://github.com/Papaiart/r3d
+ * R3DSR render engine - https://github.com/Papaiart/r3dsr
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
  */
 /*
@@ -11,7 +11,7 @@
  * The expected colours are worked out by hand from the fog rule; the output folder receives a fogged floor
  * (fog.bmp) for eyeballing.
  */
-#include "r3d.h"
+#include "r3dsr.h"
 #include "test_util.h"
 
 #define PI 3.14159265358979f

@@ -1,13 +1,13 @@
 /*
- * R3D render engine - https://github.com/Papaiart/r3d
+ * R3DSR render engine - https://github.com/Papaiart/r3dsr
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
  */
-#ifndef R3D_UI_H
-#define R3D_UI_H
+#ifndef R3DSR_UI_H
+#define R3DSR_UI_H
 
 /*
- * Immediate-mode UI for R3D: text, panels, buttons, checkboxes, sliders and progress bars, drawn into the
- * context's colour buffer after the 3D scene with the built-in 5x7 font (r3d_font.h). Nothing is allocated and
+ * Immediate-mode UI for R3DSR: text, panels, buttons, checkboxes, sliders and progress bars, drawn into the
+ * context's colour buffer after the 3D scene with the built-in 5x7 font (r3dsr_font.h). Nothing is allocated and
  * nothing is kept per widget: the widgets are called every frame and answer at once.
  *
  *   r3_ui_begin(&ui, &input);
@@ -24,7 +24,7 @@
  * with the same text in one panel tell themselves apart with a suffix that is not shown: "Play##level2".
  */
 
-#include "r3d.h"
+#include "r3dsr.h"
 
 typedef struct {
     int mouse_x, mouse_y; /* in buffer pixels */

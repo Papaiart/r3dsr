@@ -1,5 +1,5 @@
 /*
- * R3D render engine - https://github.com/Papaiart/r3d
+ * R3DSR render engine - https://github.com/Papaiart/r3dsr
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
  */
 /*
@@ -10,8 +10,8 @@
  * The expected values are plain Lambert, n . l with the normal map's normal turned into the world: with one light
  * (or several of one colour) the per-vertex scheme must reproduce it to the rounding of 565.
  */
-#include "r3d.h"
-#include "r3d_model.h"
+#include "r3dsr.h"
+#include "r3dsr_model.h"
 #include "test_util.h"
 #include <time.h>
 

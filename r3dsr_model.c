@@ -1,8 +1,8 @@
 /*
- * R3D render engine - https://github.com/Papaiart/r3d
+ * R3DSR render engine - https://github.com/Papaiart/r3dsr
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
  */
-#include "r3d_model_internal.h"
+#include "r3dsr_model_internal.h"
 #include <float.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -18,7 +18,7 @@ int r3i_reserve_raw(void *pointer_address, size_t *capacity, size_t needed, size
     if (new_capacity > (size_t)-1 / element_size) return 0;
     void *data;
     memcpy(&data, pointer_address, sizeof data);
-    data = R3D_REALLOC(data, new_capacity * element_size);
+    data = R3DSR_REALLOC(data, new_capacity * element_size);
     if (!data) return 0;
     memcpy(pointer_address, &data, sizeof data);
     *capacity = new_capacity;
@@ -169,11 +169,11 @@ void r3i_builder_init(r3i_builder *b, r3_load_params *params)
 
 void r3i_builder_free(r3i_builder *b)
 {
-    R3D_FREE(b->vertices);
-    R3D_FREE(b->indices);
-    R3D_FREE(b->meshes);
-    R3D_FREE(b->materials);
-    R3D_FREE(b->strings);
+    R3DSR_FREE(b->vertices);
+    R3DSR_FREE(b->indices);
+    R3DSR_FREE(b->meshes);
+    R3DSR_FREE(b->materials);
+    R3DSR_FREE(b->strings);
     memset(b, 0, sizeof *b);
 }
 
@@ -326,7 +326,7 @@ int r3i_finish(r3i_builder *b, r3_model *model, const char **strings)
     size_t strings_at = align_up(tangents_at + tangent_vertices * 4 * sizeof(float));
     size_t total = strings_at + b->string_size + 1;
 
-    unsigned char *block = (unsigned char *)R3D_REALLOC(NULL, total);
+    unsigned char *block = (unsigned char *)R3DSR_REALLOC(NULL, total);
     if (!block) {
         r3i_out_of_memory(b);
         return 0;
@@ -415,6 +415,6 @@ int r3i_finish(r3i_builder *b, r3_model *model, const char **strings)
 void r3_model_free(r3_model *model)
 {
     if (!model) return;
-    R3D_FREE(model->memory);
+    R3DSR_FREE(model->memory);
     memset(model, 0, sizeof *model);
 }

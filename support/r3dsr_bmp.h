@@ -1,9 +1,9 @@
 /*
- * R3D render engine - https://github.com/Papaiart/r3d
+ * R3DSR render engine - https://github.com/Papaiart/r3dsr
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
  */
-#ifndef R3D_BMP_H
-#define R3D_BMP_H
+#ifndef R3DSR_BMP_H
+#define R3DSR_BMP_H
 
 /* Header-only helpers for the tests and examples: turning RGB565 into 24-bit BMP files. Not part of the engine,
    which does no I/O. */

@@ -1,12 +1,12 @@
 /*
- * R3D render engine - https://github.com/Papaiart/r3d
+ * R3DSR render engine - https://github.com/Papaiart/r3dsr
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
  */
-#ifndef R3D_PARTICLES_H
-#define R3D_PARTICLES_H
+#ifndef R3DSR_PARTICLES_H
+#define R3DSR_PARTICLES_H
 
 /*
- * Particle emitters for R3D: spawning, motion and drawing as sprites. Like the renderer it allocates nothing:
+ * Particle emitters for R3DSR: spawning, motion and drawing as sprites. Like the renderer it allocates nothing:
  * the caller hands over the particle and sprite arrays. Deterministic for a given seed and sequence of time steps.
  *
  *   static r3_particle fire_particles[256];
@@ -16,7 +16,7 @@
  *   ...each frame: r3_emitter_update(&fire, dt); ... after the opaque scene: r3_emitter_draw(&ctx, &fire);
  */
 
-#include "r3d.h"
+#include "r3dsr.h"
 
 typedef struct {
     r3_vec3 position, velocity;

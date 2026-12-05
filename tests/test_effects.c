@@ -1,5 +1,5 @@
 /*
- * R3D render engine - https://github.com/Papaiart/r3d
+ * R3DSR render engine - https://github.com/Papaiart/r3dsr
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
  */
 /*
@@ -10,9 +10,9 @@
  * The pixel checks work out the expected RGB565 values by hand from the blending rules; the output folder
  * receives a scene render (effects_scene.bmp) for eyeballing.
  */
-#include "r3d.h"
-#include "r3d_model.h"
-#include "r3d_particles.h"
+#include "r3dsr.h"
+#include "r3dsr_model.h"
+#include "r3dsr_particles.h"
 #include "test_util.h"
 
 #define PI 3.14159265358979f

@@ -1,6 +1,6 @@
 # Platforms
 
-What decides whether R3D runs well somewhere, and where that puts the old and new machines. The renderer needs
+What decides whether R3DSR runs well somewhere, and where that puts the old and new machines. The renderer needs
 C99, `stdint.h` and five libc functions (`sqrtf`, `sinf`, `cosf`, `tanf`, `ceilf`); it allocates nothing and
 does no I/O, so it compiles almost anywhere. Four things decide whether it is usable there.
 
@@ -8,7 +8,7 @@ does no I/O, so it compiles almost anywhere. Four things decide whether it is us
 
 1. **A floating-point unit.** The per-pixel loop is integer, but everything around it is `float`: the vertex
    transform and lighting, the triangle setup, the edges of every scanline and the perspective divide every
-   16 pixels (`shaded_span` in [r3d.c](../r3d.c)). All of it is single precision - there is no `double` in the
+   16 pixels (`shaded_span` in [r3dsr.c](../r3dsr.c)). All of it is single precision - there is no `double` in the
    renderer, which suits single-precision FPUs. Without an FPU the same code runs on soft-float and is very
    slow: those machines need a fixed-point setup path.
 2. **A 32-bit `int`.** `light_r >> 31` and `y * ctx->width` (76 800 at 320x240) break with a 16-bit `int`,
@@ -26,7 +26,7 @@ does no I/O, so it compiles almost anywhere. Four things decide whether it is us
    `r3_apply_shadows`). Where the display takes 565 the buffer is copied out as it is; elsewhere it needs a
    conversion pass. The renderer does not depend on byte order, so big-endian CPUs work as they are.
 
-The loaders ([r3d_model.h](../r3d_model.h)) read binary input byte by byte, so files load the same on big-endian
+The loaders ([r3dsr_model.h](../r3dsr_model.h)) read binary input byte by byte, so files load the same on big-endian
 CPUs and on those that fault on unaligned access. The `.map` loader clips brushes in `double`; on a machine
 without an FPU that is slow, but it only runs while loading.
 
@@ -82,9 +82,9 @@ RAM and no fast multiply.
 
 ## Missing pieces
 
-- **A platform layer**: a thin `platform_*.c` per target so `r3d.c` stays platform-free. SDL3 (desktop, web,
+- **A platform layer**: a thin `platform_*.c` per target so `r3dsr.c` stays platform-free. SDL3 (desktop, web,
   mobile) and libretro give the most for the effort.
-- **An `R3D_FIXED` build switch**: fixed-point vertex, triangle and scanline setup. This opens group 2.
+- **An `R3DSR_FIXED` build switch**: fixed-point vertex, triangle and scanline setup. This opens group 2.
 - **Strip rendering**: drawing the frame in horizontal bands, so 320x40 bands need about 64 KB. On
   microcontrollers this decides whether it fits.
 - **The pixel format as a macro**: 565, 555 and BGR555 chosen in one place instead of three.

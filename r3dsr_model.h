@@ -1,12 +1,12 @@
 /*
- * R3D render engine - https://github.com/Papaiart/r3d
+ * R3DSR render engine - https://github.com/Papaiart/r3dsr
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
  */
-#ifndef R3D_MODEL_H
-#define R3D_MODEL_H
+#ifndef R3DSR_MODEL_H
+#define R3DSR_MODEL_H
 
 /*
- * Model loaders for R3D: Wavefront OBJ (+MTL), Quake .map brushes and IQM
+ * Model loaders for R3DSR: Wavefront OBJ (+MTL), Quake .map brushes and IQM
  * (Inter-Quake Model) with skeletal animation.
  *
  * - Every loader parses a memory buffer: no file I/O, no NUL terminator needed,
@@ -16,16 +16,16 @@
  *   unaligned access (ARM7, MIPS, SH).
  * - Malformed input fails with a message in r3_load_params.error; it never reads
  *   outside the buffer.
- * - Loaders allocate through R3D_REALLOC / R3D_FREE (realloc/free by default;
- *   define both when compiling the r3d_*.c loader files to use your own heap).
- *   The r3d.c core itself stays allocation-free.
+ * - Loaders allocate through R3DSR_REALLOC / R3DSR_FREE (realloc/free by default;
+ *   define both when compiling the r3dsr_*.c loader files to use your own heap).
+ *   The r3dsr.c core itself stays allocation-free.
  * - Output is in engine space: Y up, right-handed, front faces counter-clockwise,
  *   texture rows top-down (row 0 is the first row of r3_texture.texels).
  *
- * Files: r3d_model.c (shared), r3d_obj.c, r3d_map.c, r3d_iqm.c. Link the ones you use.
+ * Files: r3dsr_model.c (shared), r3dsr_obj.c, r3dsr_map.c, r3dsr_iqm.c. Link the ones you use.
  */
 
-#include "r3d.h"
+#include "r3dsr.h"
 #include <stddef.h>
 #include <stdint.h>
 

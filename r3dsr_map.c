@@ -1,8 +1,8 @@
 /*
- * R3D render engine - https://github.com/Papaiart/r3d
+ * R3DSR render engine - https://github.com/Papaiart/r3dsr
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
  */
-#include "r3d_model_internal.h"
+#include "r3dsr_model_internal.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -533,7 +533,8 @@ static int finish(map_state *s, r3_map *map)
     if (!r3i_finish(&s->builder, &map->model, &strings)) return 0;
     size_t entities_size = s->entity_count * sizeof(r3_map_entity);
     entities_size = (entities_size + 15) & ~(size_t)15;
-    unsigned char *block = (unsigned char *)R3D_REALLOC(NULL, entities_size + s->pair_count * sizeof(r3_map_pair) + 1);
+    unsigned char *block =
+        (unsigned char *)R3DSR_REALLOC(NULL, entities_size + s->pair_count * sizeof(r3_map_pair) + 1);
     if (!block) { r3i_error(s->builder.params, "out of memory"); r3_model_free(&map->model); return 0; }
     r3_map_entity *entities = (r3_map_entity *)(void *)block;
     r3_map_pair *pairs = (r3_map_pair *)(void *)(block + entities_size);
@@ -572,12 +573,12 @@ int r3_load_map(r3_map *map, const char *text, size_t size, r3_load_params *para
     s.end = text + size;
     s.axis = params->up_axis == R3_AXIS_DEFAULT ? R3_AXIS_Z_UP : params->up_axis;
     s.scale = params->scale > 0.0f ? params->scale : 1.0f / 32.0f;
-    s.faces = (map_face *)R3D_REALLOC(NULL, MAX_BRUSH_FACES * sizeof(map_face));
-    s.windings = (double (*)[MAX_WINDING][3])R3D_REALLOC(NULL, 4 * sizeof *s.windings);
+    s.faces = (map_face *)R3DSR_REALLOC(NULL, MAX_BRUSH_FACES * sizeof(map_face));
+    s.windings = (double (*)[MAX_WINDING][3])R3DSR_REALLOC(NULL, 4 * sizeof *s.windings);
     s.subdivide = params->subdivide > 0.0f ? params->subdivide : 0.0;
     if (!s.faces || !s.windings) {
-        R3D_FREE(s.faces);
-        R3D_FREE(s.windings);
+        R3DSR_FREE(s.faces);
+        R3DSR_FREE(s.windings);
         r3i_error(params, "out of memory");
         return 0;
     }
@@ -588,13 +589,13 @@ int r3_load_map(r3_map *map, const char *text, size_t size, r3_load_params *para
     map->up_axis = s.axis;
     int ok = !s.failed && s.entity_count && finish(&s, map);
 
-    R3D_FREE(s.faces);
-    R3D_FREE(s.windings);
-    R3D_FREE(s.vertices);
-    R3D_FREE(s.polygons);
-    R3D_FREE(s.keys);
-    R3D_FREE(s.pairs);
-    R3D_FREE(s.entities);
+    R3DSR_FREE(s.faces);
+    R3DSR_FREE(s.windings);
+    R3DSR_FREE(s.vertices);
+    R3DSR_FREE(s.polygons);
+    R3DSR_FREE(s.keys);
+    R3DSR_FREE(s.pairs);
+    R3DSR_FREE(s.entities);
     r3i_builder_free(&s.builder);
     if (!ok) memset(map, 0, sizeof *map);
     return ok;
@@ -604,7 +605,7 @@ void r3_map_free(r3_map *map)
 {
     if (!map) return;
     r3_model_free(&map->model);
-    R3D_FREE(map->memory);
+    R3DSR_FREE(map->memory);
     memset(map, 0, sizeof *map);
 }
 

@@ -1,5 +1,5 @@
 /*
- * R3D render engine - https://github.com/Papaiart/r3d
+ * R3DSR render engine - https://github.com/Papaiart/r3dsr
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
  */
 /*
@@ -15,7 +15,7 @@
  * 32 / w pixels from the centre per unit. The output folder receives the grazing floor with its wireframe
  * (lines.bmp) for eyeballing.
  */
-#include "r3d.h"
+#include "r3dsr.h"
 #include "test_util.h"
 
 #define W 64

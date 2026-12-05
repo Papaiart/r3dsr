@@ -1,15 +1,15 @@
-# R3D
+# R3DSR
 
 **A small, portable software renderer in C99** by [PapaiArt](https://github.com/Papaiart).
 
 ![A level loaded from a Quake .map: normal-mapped brick walls and floor, an alpha-cut grate, glass, a lit
 OBJ model, fire, smoke and sparks](docs/images/hero.png)
 
-*A level loaded from a Quake `.map` file, drawn by R3D at 480 x 270 in RGB565 (shown at 2x): normal-mapped
+*A level loaded from a Quake `.map` file, drawn by R3DSR at 480 x 270 in RGB565 (shown at 2x): normal-mapped
 walls and floor, an alpha-cut grate, a glass pane, Blender's Suzanne from an OBJ, a crate, fire, smoke and
 sparks. One frame takes about 3.3 ms on one core of a desktop CPU. Rendered by [examples/showcase.c](examples/showcase.c).*
 
-R3D draws into a 16-bit colour buffer that you own and copy to the screen however your platform does it. It
+R3DSR draws into a 16-bit colour buffer that you own and copy to the screen however your platform does it. It
 allocates nothing, does no I/O and needs only the C standard library, so the same code runs on a PC, in a
 browser, on a handheld, a microcontroller with an FPU or a homebrew console ([docs/platforms.md](docs/platforms.md)).
 
@@ -45,23 +45,23 @@ for convenience:
 cmake -S . -B build
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
-build/Release/r3d_showcase . build      # renders the pictures above into build/
+build/Release/r3dsr_showcase . build    # renders the pictures above into build/
 ```
 
 As a git submodule of your project:
 
 ```cmake
-add_subdirectory(r3d)
-target_link_libraries(my_game PRIVATE r3d::model)   # renderer, UI, particles and loaders
-# or r3d::r3d for everything but the loaders (no allocation anywhere)
+add_subdirectory(r3dsr)
+target_link_libraries(my_game PRIVATE r3dsr::model) # renderer, UI, particles and loaders
+# or r3dsr::r3dsr for everything but the loaders (no allocation anywhere)
 ```
 
 | Files | What they are |
 |---|---|
-| `r3d.h`, `r3d.c` | The renderer |
-| `r3d_particles.h`, `r3d_particles.c` | Particle emitters drawn as sprites |
-| `r3d_ui.h`, `r3d_ui.c`, `r3d_font.h` | The UI and its 5x8 font (`tools/make_font.py` holds the glyph art and writes `r3d_font.h`) |
-| `r3d_model.h`, `r3d_model.c`, `r3d_obj.c`, `r3d_map.c`, `r3d_iqm.c` | Loaders and skinning (`r3d_model_internal.h` is private to them) |
+| `r3dsr.h`, `r3dsr.c` | The renderer |
+| `r3dsr_particles.h`, `r3dsr_particles.c` | Particle emitters drawn as sprites |
+| `r3dsr_ui.h`, `r3dsr_ui.c`, `r3dsr_font.h` | The UI and its 5x8 font (`tools/make_font.py` holds the glyph art and writes `r3dsr_font.h`) |
+| `r3dsr_model.h`, `r3dsr_model.c`, `r3dsr_obj.c`, `r3dsr_map.c`, `r3dsr_iqm.c` | Loaders and skinning (`r3dsr_model_internal.h` is private to them) |
 | `demo.c` | A benchmark: a lightmapped floor, two cubes and their shadows; prints ms per frame |
 | `examples/showcase.c` | The scene in the pictures |
 | `tests/` | Eight test programs, run by `ctest`; `tests/assets` holds the exporter files they check against |
@@ -182,7 +182,7 @@ them for each pose. A mesh with `bounds_radius` 0, as one written before these f
 
 ## Several threads
 
-R3D starts no threads itself, but a frame can be split between threads. The vertex work is shared out first:
+R3DSR starts no threads itself, but a frame can be split between threads. The vertex work is shared out first:
 `r3_prepare_mesh` transforms and lights a mesh's vertices once, into an array the caller gives it, and any thread
 can prepare any mesh. Then every thread draws the whole frame into a band of rows, through a context of its own
 over the same buffers (with its own scratch, which shadow volumes use), reading the prepared vertices:
@@ -240,7 +240,7 @@ Mirrored UVs are handled.
 ## Sprites and particles
 
 `r3_draw_sprites` draws camera-facing squares (position, size, tint, opacity) with any blend mode. On top of it,
-`r3d_particles.h` simulates emitters - rate or bursts, a start box and a launch cone, speed and life ranges,
+`r3dsr_particles.h` simulates emitters - rate or bursts, a start box and a launch cone, speed and life ranges,
 gravity, drag, size, colour and alpha from birth to death - in arrays the caller provides:
 
 ```c
@@ -310,7 +310,7 @@ whole level, 11 000 triangles, adds about 1.3 ms to a frame at 320 x 180 on one 
 
 ## UI
 
-`r3d_ui.h` is an immediate-mode UI drawn after the 3D scene. Widgets are called every frame and answer at once;
+`r3dsr_ui.h` is an immediate-mode UI drawn after the 3D scene. Widgets are called every frame and answer at once;
 nothing is allocated.
 
 ```c
@@ -373,7 +373,7 @@ r3_skin_apply(&hero);
 for (int i = 0; i < skin.model.mesh_count; i++) r3_draw_mesh(&ctx, &hero.meshes[i], &matrix);
 ```
 
-The loaders allocate through `R3D_REALLOC` / `R3D_FREE` (`realloc` and `free` by default); define both when
+The loaders allocate through `R3DSR_REALLOC` / `R3DSR_FREE` (`realloc` and `free` by default); define both when
 compiling the loader files to use your own heap. Binary input is read byte by byte, so files load the same on
 big-endian CPUs and on those that fault on unaligned access.
 
@@ -384,7 +384,7 @@ Version 0.2.0 draws the showcase frame in 3.3 ms instead of 5.25 ms on one core,
 fifth draws smoke at half resolution (`r3_draw_sprites_lowres`). Eleven ideas from the demoscene and classic
 software renderers were tried along the way, each one measured; those that did not pay off were left out.
 
-[<img src="docs/images/performance_0.2.0.jpg" width="420" alt="R3D 0.2.0 performance: the showcase frame 37%
+[<img src="docs/images/performance_0.2.0.jpg" width="420" alt="R3DSR 0.2.0 performance: the showcase frame 37%
 faster step by step, the Win32 demo by resolution, and the eleven ideas tried, kept or dropped">](docs/images/performance_0.2.0.jpg)
 
 ## Tests
@@ -397,16 +397,16 @@ drawn in bands against the same scene drawn whole, and every UI widget by mouse 
 out by hand, not recorded from the renderer, and each test was checked by breaking the code it guards. To check
 the IQM conventions against the IQM project's own sample, download `mrfixit.iqm` from the
 [IQM repository](https://github.com/lsalzman/iqm/tree/master/demo) and configure with
-`-DR3D_TEST_IQM=path/to/mrfixit.iqm`.
+`-DR3DSR_TEST_IQM=path/to/mrfixit.iqm`.
 
 ## License and credit
 
-R3D is free to use in any project, commercial or not, under the [BSD 2-Clause License](LICENSE). The one thing it
-asks in return is credit: keep the copyright notice with the source, and when you ship a program built with R3D,
+R3DSR is free to use in any project, commercial or not, under the [BSD 2-Clause License](LICENSE). The one thing it
+asks in return is credit: keep the copyright notice with the source, and when you ship a program built with R3DSR,
 include this notice in its documentation, credits or other materials that come with it:
 
 ```
-R3D render engine - Copyright (c) 2026 PapaiArt
+R3DSR render engine - Copyright (c) 2026 PapaiArt
 ```
 
 The files in `tests/assets` come from other tools and are described in [tests/assets/README.md](tests/assets/README.md).

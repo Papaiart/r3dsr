@@ -1,8 +1,8 @@
 /*
- * R3D render engine - https://github.com/Papaiart/r3d
+ * R3DSR render engine - https://github.com/Papaiart/r3dsr
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
  */
-#include "r3d_model_internal.h"
+#include "r3dsr_model_internal.h"
 #include <math.h>
 #include <string.h>
 
@@ -263,7 +263,7 @@ int r3_load_iqm(r3_skin *skin, const void *data, size_t size, r3_load_params *pa
     if (!b.vertex_count) { r3i_error(params, "no geometry"); goto done; }
 
     /* bind pose: global matrices and their inverses */
-    base = (r3_mat4 *)R3D_REALLOC(NULL, (joint_count ? joint_count : 1) * 2 * sizeof(r3_mat4));
+    base = (r3_mat4 *)R3DSR_REALLOC(NULL, (joint_count ? joint_count : 1) * 2 * sizeof(r3_mat4));
     if (!base) { r3i_out_of_memory(&b); goto done; }
     r3_mat4 *inverse = base + joint_count;
     int32_t parents[MAX_JOINTS];
@@ -294,7 +294,7 @@ int r3_load_iqm(r3_skin *skin, const void *data, size_t size, r3_load_params *pa
 
     size_t *animation_names = NULL;
     if (anim_count) {
-        animation_names = (size_t *)R3D_REALLOC(NULL, anim_count * sizeof(size_t));
+        animation_names = (size_t *)R3DSR_REALLOC(NULL, anim_count * sizeof(size_t));
         if (!animation_names) { r3i_out_of_memory(&b); goto done; }
         for (uint32_t a = 0; a < anim_count; a++) {
             size_t length = 0;
@@ -304,17 +304,17 @@ int r3_load_iqm(r3_skin *skin, const void *data, size_t size, r3_load_params *pa
     }
 
     const char *strings;
-    if (!r3i_finish(&b, &skin->model, &strings)) { R3D_FREE(animation_names); goto done; }
+    if (!r3i_finish(&b, &skin->model, &strings)) { R3DSR_FREE(animation_names); goto done; }
 
     /* one block: names, parents, animations, frames, blend data */
     size_t names_size = ((size_t)joint_count * sizeof(char *) + 15) & ~(size_t)15;
     size_t parents_size = ((size_t)joint_count * sizeof(int) + 15) & ~(size_t)15;
     size_t anims_size = ((size_t)anim_count * sizeof(r3_animation) + 15) & ~(size_t)15;
     size_t frames_size = (size_t)frame_count * joint_count * 12 * sizeof(float);
-    if (frame_count && frames_size / frame_count / 12 / sizeof(float) != joint_count) { r3i_error(params, "too many frames"); R3D_FREE(animation_names); goto done; }
+    if (frame_count && frames_size / frame_count / 12 / sizeof(float) != joint_count) { r3i_error(params, "too many frames"); R3DSR_FREE(animation_names); goto done; }
     size_t blend_size = (size_t)skin->model.vertex_count * 4;
-    block = (unsigned char *)R3D_REALLOC(NULL, names_size + parents_size + anims_size + frames_size + 2 * blend_size + 1);
-    if (!block) { r3i_error(params, "out of memory"); R3D_FREE(animation_names); goto done; }
+    block = (unsigned char *)R3DSR_REALLOC(NULL, names_size + parents_size + anims_size + frames_size + 2 * blend_size + 1);
+    if (!block) { r3i_error(params, "out of memory"); R3DSR_FREE(animation_names); goto done; }
     const char **joint_names = (const char **)(void *)block;
     int *joint_parents = (int *)(void *)(block + names_size);
     r3_animation *animations = (r3_animation *)(void *)(block + names_size + parents_size);
@@ -336,7 +336,7 @@ int r3_load_iqm(r3_skin *skin, const void *data, size_t size, r3_load_params *pa
         animations[a].framerate = f32(anim + 12) > 0.0f ? f32(anim + 12) : 24.0f;
         animations[a].loop = (u32(anim + 16) & IQM_LOOP) != 0;
     }
-    R3D_FREE(animation_names);
+    R3DSR_FREE(animation_names);
 
     /* Each frame stores parent_bind * local * inverse(bind) per joint, already in engine space,
        so sampling is: blend two frames, then multiply down the hierarchy. */
@@ -386,9 +386,9 @@ int r3_load_iqm(r3_skin *skin, const void *data, size_t size, r3_load_params *pa
 
 done:
     if (!ok) r3_model_free(&skin->model);
-    R3D_FREE(block);
-    R3D_FREE(base);
-    R3D_FREE(blend);
+    R3DSR_FREE(block);
+    R3DSR_FREE(base);
+    R3DSR_FREE(blend);
     r3i_builder_free(&b);
     if (!ok) memset(skin, 0, sizeof *skin);
     return ok;
@@ -398,7 +398,7 @@ void r3_skin_free(r3_skin *skin)
 {
     if (!skin) return;
     r3_model_free(&skin->model);
-    R3D_FREE(skin->memory);
+    R3DSR_FREE(skin->memory);
     memset(skin, 0, sizeof *skin);
 }
 
@@ -421,7 +421,7 @@ int r3_skin_instance_init(r3_skin_instance *instance, const r3_skin *skin)
         if (skin->model.meshes[i].tangents)
             bind_tangents = skin->model.meshes[i].tangents - (skin->model.meshes[i].vertices - first) * 4;
     size_t tangents_size = bind_tangents ? (size_t)skin->model.vertex_count * 4 * sizeof(float) : 0;
-    unsigned char *block = (unsigned char *)R3D_REALLOC(NULL, meshes_size + joints_size + vertices_size + tangents_size + 1);
+    unsigned char *block = (unsigned char *)R3DSR_REALLOC(NULL, meshes_size + joints_size + vertices_size + tangents_size + 1);
     if (!block) return 0;
     instance->skin = skin;
     instance->meshes = (r3_mesh *)(void *)block;
@@ -446,7 +446,7 @@ int r3_skin_instance_init(r3_skin_instance *instance, const r3_skin *skin)
 void r3_skin_instance_free(r3_skin_instance *instance)
 {
     if (!instance) return;
-    R3D_FREE(instance->memory);
+    R3DSR_FREE(instance->memory);
     memset(instance, 0, sizeof *instance);
 }
 

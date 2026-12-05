@@ -1,8 +1,8 @@
 /*
- * R3D render engine - https://github.com/Papaiart/r3d
+ * R3DSR render engine - https://github.com/Papaiart/r3dsr
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
  */
-#include "r3d_model_internal.h"
+#include "r3dsr_model_internal.h"
 #include <string.h>
 
 typedef struct { int position, texcoord, normal; } obj_corner; /* texcoord/normal -1 when absent */
@@ -27,18 +27,18 @@ typedef struct {
 static void obj_state_free(obj_state *s)
 {
     r3i_builder_free(&s->builder);
-    R3D_FREE(s->positions);
-    R3D_FREE(s->texcoords);
-    R3D_FREE(s->normals);
-    R3D_FREE(s->corners);
-    R3D_FREE(s->faces);
-    R3D_FREE(s->mtl);
-    R3D_FREE(s->mtl_strings);
-    R3D_FREE(s->generated_normals);
-    R3D_FREE(s->slots);
-    R3D_FREE(s->local);
-    R3D_FREE(s->order);
-    R3D_FREE(s->material_first);
+    R3DSR_FREE(s->positions);
+    R3DSR_FREE(s->texcoords);
+    R3DSR_FREE(s->normals);
+    R3DSR_FREE(s->corners);
+    R3DSR_FREE(s->faces);
+    R3DSR_FREE(s->mtl);
+    R3DSR_FREE(s->mtl_strings);
+    R3DSR_FREE(s->generated_normals);
+    R3DSR_FREE(s->slots);
+    R3DSR_FREE(s->local);
+    R3DSR_FREE(s->order);
+    R3DSR_FREE(s->material_first);
 }
 
 static size_t mtl_string(obj_state *s, const char *text, size_t length)
@@ -243,7 +243,8 @@ static int generate_normals(obj_state *s)
     int needed = 0;
     for (size_t i = 0; i < s->corner_count && !needed; i++) needed = s->corners[i].normal < 0;
     if (!needed) return 1;
-    s->generated_normals = (r3_vec3 *)R3D_REALLOC(NULL, (s->position_count ? s->position_count : 1) * sizeof(r3_vec3));
+    s->generated_normals =
+        (r3_vec3 *)R3DSR_REALLOC(NULL, (s->position_count ? s->position_count : 1) * sizeof(r3_vec3));
     if (!s->generated_normals) { r3i_out_of_memory(&s->builder); return 0; }
     memset(s->generated_normals, 0, s->position_count * sizeof(r3_vec3));
     for (size_t f = 0; f < s->face_count; f++) {
@@ -276,8 +277,8 @@ static void emit(obj_state *s, r3_axis axis, float scale)
 {
     r3i_builder *b = &s->builder;
     int material_count = (int)b->material_count;
-    s->material_first = (int *)R3D_REALLOC(NULL, (size_t)(material_count + 1) * sizeof(int));
-    s->order = (int *)R3D_REALLOC(NULL, (s->face_count ? s->face_count : 1) * sizeof(int));
+    s->material_first = (int *)R3DSR_REALLOC(NULL, (size_t)(material_count + 1) * sizeof(int));
+    s->order = (int *)R3DSR_REALLOC(NULL, (s->face_count ? s->face_count : 1) * sizeof(int));
     if (!s->material_first || !s->order) { r3i_out_of_memory(b); return; }
 
     /* counting sort of faces by material: one mesh per material, however often usemtl switches */
@@ -286,14 +287,14 @@ static void emit(obj_state *s, r3_axis axis, float scale)
     int max_corners = 3;
     for (int m = 0; m < material_count; m++) s->material_first[m + 1] += s->material_first[m];
     {
-        int *cursor = (int *)R3D_REALLOC(NULL, (size_t)(material_count + 1) * sizeof(int));
+        int *cursor = (int *)R3DSR_REALLOC(NULL, (size_t)(material_count + 1) * sizeof(int));
         if (!cursor) { r3i_out_of_memory(b); return; }
         memcpy(cursor, s->material_first, (size_t)(material_count + 1) * sizeof(int));
         for (size_t f = 0; f < s->face_count; f++) {
             s->order[cursor[s->faces[f].material]++] = (int)f;
             if (s->faces[f].corner_count > max_corners) max_corners = s->faces[f].corner_count;
         }
-        R3D_FREE(cursor);
+        R3DSR_FREE(cursor);
     }
 
     /* A mesh holds at most min(its corners, 65535) distinct vertices: keep the table at most half full. */
@@ -307,8 +308,8 @@ static void emit(obj_state *s, r3_axis axis, float scale)
     size_t slot_count = 64;
     size_t wanted = largest_corners < 65536 ? largest_corners * 2 : 2 * 65536;
     while (slot_count < wanted) slot_count *= 2;
-    s->slots = (corner_slot *)R3D_REALLOC(NULL, slot_count * sizeof(corner_slot));
-    s->local = (int *)R3D_REALLOC(NULL, (size_t)max_corners * sizeof(int));
+    s->slots = (corner_slot *)R3DSR_REALLOC(NULL, slot_count * sizeof(corner_slot));
+    s->local = (int *)R3DSR_REALLOC(NULL, (size_t)max_corners * sizeof(int));
     if (!s->slots || !s->local) { r3i_out_of_memory(b); return; }
 
     for (int m = 0; m < material_count && !b->failed; m++) {

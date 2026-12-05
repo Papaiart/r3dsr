@@ -1,13 +1,13 @@
 /*
- * R3D render engine - https://github.com/Papaiart/r3d
+ * R3DSR render engine - https://github.com/Papaiart/r3dsr
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
  */
 /*
  * Tests for the OBJ, Quake .map and IQM loaders and the skinning.
  *
- *   built by CMake as r3d_test_models and run by ctest; by hand:
- *   cl /O2 /I.. test_models.c ../r3d.c ../r3d_model.c ../r3d_obj.c ../r3d_map.c ../r3d_iqm.c
- *   gcc -O2 -I.. test_models.c ../r3d*.c -lm
+ *   built by CMake as r3dsr_test_models and run by ctest; by hand:
+ *   cl /O2 /I.. test_models.c ../r3dsr.c ../r3dsr_model.c ../r3dsr_obj.c ../r3dsr_map.c ../r3dsr_iqm.c
+ *   gcc -O2 -I.. test_models.c ../r3dsr*.c -lm
  *
  *   test_models <assets folder> <output folder> [fuzz iterations] [real .iqm file]
  *
@@ -16,8 +16,8 @@
  * demo folder) checks the IQM conventions against a file the real exporter wrote.
  * Exit code 0 means every check passed.
  */
-#include "r3d.h"
-#include "r3d_model.h"
+#include "r3dsr.h"
+#include "r3dsr_model.h"
 #include "test_util.h"
 #include <locale.h>
 #include <math.h>
@@ -226,7 +226,7 @@ static void test_obj_cube(const char *out)
         CHECK(b->texture_file && strcmp(b->texture_file, "textures/blue tiles.png") == 0, "map_Kd with a space: '%s'", b->texture_file ? b->texture_file : "(null)");
         CHECK(r->diffuse.x == 1 && r->diffuse.y == 0 && b->diffuse.z == 1, "Kd");
         CHECK(model.meshes[red].texture == r->texture && r->texture, "mesh carries the resolved texture");
-        /* v is flipped: OBJ (0,0) is the bottom-left, R3D row 0 is the top */
+        /* v is flipped: OBJ (0,0) is the bottom-left, R3DSR row 0 is the top */
         const r3_vertex *corner = find_vertex(&model.meshes[red], r3_vec3_make(-1, -1, 1));
         CHECK(corner && corner->u == 0.0f && corner->v == 1.0f, "texture v flipped");
         /* generated smooth normal at a cube corner is the diagonal */

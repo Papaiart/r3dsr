@@ -1,5 +1,5 @@
 /*
- * R3D render engine - https://github.com/Papaiart/r3d
+ * R3DSR render engine - https://github.com/Papaiart/r3dsr
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
  */
 /*
@@ -8,9 +8,9 @@
  *
  *   test_ui <output folder>
  */
-#include "r3d.h"
-#include "r3d_font.h"
-#include "r3d_ui.h"
+#include "r3dsr.h"
+#include "r3dsr_font.h"
+#include "r3dsr_ui.h"
 #include "test_util.h"
 
 #define W 320
@@ -246,7 +246,7 @@ static void test_screenshots(const char *out)
     ui.scale = 1;
     r3_ui_text(&ui, 4, 130, ui.style.text, "Scale 1: Sphinx of black quartz, judge my vow! {[(<>)]} #$%%&*+-=/\\|~^_`@");
     ui.scale = 3;
-    r3_ui_text(&ui, 4, 150, r3_rgb565(255, 255, 255), "Scale 3: R3D");
+    r3_ui_text(&ui, 4, 150, r3_rgb565(255, 255, 255), "Scale 3: R3DSR");
     for (int i = 0; i < W * H; i++) rgb_from_565(color[i], rgb + i * 3);
     snprintf(path, sizeof path, "%s/ui_font.bmp", out);
     save_bmp(path, rgb, W, H);

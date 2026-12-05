@@ -1,8 +1,8 @@
 /*
- * R3D render engine - https://github.com/Papaiart/r3d
+ * R3DSR render engine - https://github.com/Papaiart/r3dsr
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
  */
-#include "r3d_particles.h"
+#include "r3dsr_particles.h"
 #include <math.h>
 #include <string.h>
 

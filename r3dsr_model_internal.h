@@ -1,20 +1,20 @@
 /*
- * R3D render engine - https://github.com/Papaiart/r3d
+ * R3DSR render engine - https://github.com/Papaiart/r3dsr
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
  */
-#ifndef R3D_MODEL_INTERNAL_H
-#define R3D_MODEL_INTERNAL_H
+#ifndef R3DSR_MODEL_INTERNAL_H
+#define R3DSR_MODEL_INTERNAL_H
 
 /* Shared by the loader files. Not part of the public API. */
 
-#include "r3d_model.h"
+#include "r3dsr_model.h"
 #include <stddef.h>
 #include <stdint.h>
 
-#ifndef R3D_REALLOC
+#ifndef R3DSR_REALLOC
 #include <stdlib.h>
-#define R3D_REALLOC(pointer, size) realloc(pointer, size)
-#define R3D_FREE(pointer) free(pointer)
+#define R3DSR_REALLOC(pointer, size) realloc(pointer, size)
+#define R3DSR_FREE(pointer) free(pointer)
 #endif
 
 #define R3I_NONE ((size_t)-1)

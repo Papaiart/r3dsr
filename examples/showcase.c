@@ -1,5 +1,5 @@
 /*
- * R3D render engine - https://github.com/Papaiart/r3d
+ * R3DSR render engine - https://github.com/Papaiart/r3dsr
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
  */
 /*
@@ -11,11 +11,11 @@
  *
  * Writes hero.bmp, normal_maps.bmp and ui.bmp, and prints how long a frame takes.
  */
-#include "r3d.h"
-#include "r3d_model.h"
-#include "r3d_particles.h"
-#include "r3d_ui.h"
-#include "../support/r3d_bmp.h"
+#include "r3dsr.h"
+#include "r3dsr_model.h"
+#include "r3dsr_particles.h"
+#include "r3dsr_ui.h"
+#include "../support/r3dsr_bmp.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -424,7 +424,7 @@ int main(int argc, char **argv)
     memset(&none, 0, sizeof none);
     none.mouse_x = none.mouse_y = -1;
     r3_ui_begin(&ui, &none);
-    r3_ui_text(&ui, 6, 6, r3_rgb565(255, 225, 120), "R3D software renderer");
+    r3_ui_text(&ui, 6, 6, r3_rgb565(255, 225, 120), "R3DSR software renderer");
     r3_ui_text(&ui, 6, 17, r3_rgb565(170, 180, 200), "%dx%d RGB565, %.1f ms", WIDTH, HEIGHT, ms);
     r3_ui_end(&ui);
     snprintf(path, sizeof path, "%s/hero.bmp", out);

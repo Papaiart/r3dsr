@@ -1,15 +1,15 @@
 /*
- * R3D render engine - https://github.com/Papaiart/r3d
+ * R3DSR render engine - https://github.com/Papaiart/r3dsr
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
  */
-#ifndef R3D_TEST_UTIL_H
-#define R3D_TEST_UTIL_H
+#ifndef R3DSR_TEST_UTIL_H
+#define R3DSR_TEST_UTIL_H
 
-/* Shared by the test programs: checks and file reading (BMP output is in support/r3d_bmp.h). Header-only:
+/* Shared by the test programs: checks and file reading (BMP output is in support/r3dsr_bmp.h). Header-only:
    each test is one program. */
 
-#include "r3d.h"
-#include "../support/r3d_bmp.h"
+#include "r3dsr.h"
+#include "../support/r3dsr_bmp.h"
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>

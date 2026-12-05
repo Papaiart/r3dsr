@@ -1,5 +1,5 @@
 /*
- * R3D render engine - https://github.com/Papaiart/r3d
+ * R3DSR render engine - https://github.com/Papaiart/r3dsr
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
  */
 /*
@@ -11,7 +11,7 @@
  * The level checks draw textures whose levels each have their own colour, so the pixel tells which level was
  * read. The output folder receives a floor running into the distance with and without mipmaps (mipmaps.bmp).
  */
-#include "r3d.h"
+#include "r3dsr.h"
 #include "test_util.h"
 
 #define PI 3.14159265358979f

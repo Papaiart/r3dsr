@@ -1,7 +1,7 @@
-# R3D Windows demo
+# R3DSR Windows demo
 
-A real-time, interactive scene in a plain Win32 window that shows what the R3D software renderer can do. It is
-a separate project: it uses the engine only through its public headers and links `r3d::model`, the way an
+A real-time, interactive scene in a plain Win32 window that shows what the R3DSR software renderer can do. It is
+a separate project: it uses the engine only through its public headers and links `r3dsr::model`, the way an
 application would.
 
 What it shows:
@@ -35,11 +35,11 @@ conversion pass.
 ```powershell
 cmake -S win32_demo -B win32_demo/build
 cmake --build win32_demo/build --config Release
-win32_demo/build/Release/r3d_win32_demo.exe
+win32_demo/build/Release/r3dsr_win32_demo.exe
 ```
 
 The build copies the level and the model from the engine's `examples/assets` and `tests/assets` into an
-`assets` folder next to the exe. `R3D_ROOT` (CMake cache variable) points at the engine folder, so this folder
+`assets` folder next to the exe. `R3DSR_ROOT` (CMake cache variable) points at the engine folder, so this folder
 can also live anywhere else.
 
 ## Controls
@@ -57,6 +57,6 @@ can also live anywhere else.
 
 ## Benchmark
 
-`r3d_win32_demo.exe --capture` opens no window. It renders the same tour frame at every resolution, on one thread
+`r3dsr_win32_demo.exe --capture` opens no window. It renders the same tour frame at every resolution, on one thread
 and on all of them, then writes `capture_<w>x<h>.bmp` and `capture.txt` next to the exe: milliseconds per frame
 both ways, and whether the two frames have the same pixels.
