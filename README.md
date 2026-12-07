@@ -13,6 +13,9 @@ R3DSR draws into a 16-bit colour buffer that you own and copy to the screen howe
 allocates nothing, does no I/O and needs only the C standard library, so the same code runs on a PC, in a
 browser, on a handheld, a microcontroller with an FPU or a homebrew console ([docs/platforms.md](docs/platforms.md)).
 
+The [programmer's manual](docs/manual/r3dsr_manual.pdf) (PDF, 47 pages) explains every feature, with examples that
+are compiled and run, and figures the engine drew itself.
+
 ## Features
 
 - Perspective-correct textured triangles, a 16-bit depth buffer, near, far and frustum clipping, and meshes out of
