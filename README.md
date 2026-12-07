@@ -468,14 +468,22 @@ the IQM conventions against the IQM project's own sample, download `mrfixit.iqm`
 [IQM repository](https://github.com/lsalzman/iqm/tree/master/demo) and configure with
 `-DR3DSR_TEST_IQM=path/to/mrfixit.iqm`.
 
-## License and credit
+## License
 
-R3DSR is free to use in any project, commercial or not, under the [BSD 2-Clause License](LICENSE). The one thing it
-asks in return is credit: keep the copyright notice with the source, and when you ship a program built with R3DSR,
-include this notice in its documentation, credits or other materials that come with it:
+R3DSR is free for noncommercial use under the [PolyForm Noncommercial License 1.0.0](LICENSE): personal projects,
+study, research, hobby and amateur work, and use by charities, schools, public research and government
+institutions. Any commercial use, such as a game or app that is sold or earns money, the firmware of a device that
+is sold, or paid work for a client, needs a commercial license: see [COMMERCIAL.md](COMMERCIAL.md).
+
+With every copy you pass on, keep the copyright notice in the sources, and include the license (or its URL) and
+this line:
 
 ```
-R3DSR render engine - Copyright (c) 2026 PapaiArt
+Required Notice: Copyright (c) 2026 PapaiArt (https://github.com/Papaiart)
 ```
+
+Earlier versions were released under the BSD 2-Clause License: everything up to and including commit `a21d97c`
+(version 0.2.0 included). Copies received under that license keep it; everything after that commit is under the
+terms above.
 
 The files in `tests/assets` come from other tools and are described in [tests/assets/README.md](tests/assets/README.md).

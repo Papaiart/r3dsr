@@ -1,6 +1,6 @@
 /*
  * R3DSR render engine - https://github.com/Papaiart/r3dsr
- * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
+ * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 OR LicenseRef-PapaiArt-Commercial (see LICENSE, COMMERCIAL.md)
  */
 #include "r3dsr_model_internal.h"
 #include <math.h>
