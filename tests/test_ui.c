@@ -29,17 +29,17 @@ static r3_ui_input mouse(int x, int y, int down)
 {
     r3_ui_input in;
     memset(&in, 0, sizeof in);
-    in.mouse_x = x;
-    in.mouse_y = y;
-    in.mouse_down = down;
+    in.pointer_x = x;
+    in.pointer_y = y;
+    in.pointer_down = down;
     return in;
 }
 
-static r3_ui_input key(int which) /* 0 up, 1 down, 2 left, 3 right, 4 activate */
+static r3_ui_input key(int which) /* 0 up, 1 down, 2 left, 3 right, 4 confirm */
 {
+    static const uint32_t actions[5] = { R3_UI_NAV_UP, R3_UI_NAV_DOWN, R3_UI_NAV_LEFT, R3_UI_NAV_RIGHT, R3_UI_NAV_CONFIRM };
     r3_ui_input in = mouse(-100, -100, 0);
-    int *keys[5] = { &in.up, &in.down, &in.left, &in.right, &in.activate };
-    *keys[which] = 1;
+    in.pressed = actions[which];
     return in;
 }
 

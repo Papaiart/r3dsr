@@ -4,6 +4,7 @@
  */
 #include "r3dsr_ui.h"
 #include "r3dsr_font.h"
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -19,10 +20,14 @@ void r3_ui_init(r3_ui *ui, r3_context *ctx, int scale)
     memset(ui, 0, sizeof *ui);
     ui->ctx = ctx;
     ui->scale = scale < 1 ? 1 : scale > 255 ? 255 : scale;
-    ui->focus = -1;
+    ui->focus = 0;
     ui->unit = 1;
     ui->safe_percent = 5;
     ui->panel_slot = -1;
+    ui->clip_w = -1;
+    ui->repeat_delay = 0.4f;
+    ui->repeat_interval = 0.08f;
+    ui->last_pointer_x = ui->last_pointer_y = INT32_MIN;
     r3_ui_style *s = &ui->style;
     s->text = r3_rgb565(230, 232, 238);
     s->text_dim = r3_rgb565(150, 155, 170);
@@ -37,6 +42,8 @@ void r3_ui_init(r3_ui *ui, r3_context *ctx, int scale)
     s->accent = r3_rgb565(90, 150, 240);
     s->focus = r3_rgb565(255, 200, 80);
     s->panel_alpha = 220;
+    s->dim = r3_rgb565(0, 0, 0);
+    s->dim_alpha = 140;
     s->padding = 2;
     s->spacing = 2;
     s->font = &r3_ui_font_small;
@@ -97,10 +104,21 @@ static const r3_ui_glyph *glyph_of(const r3_ui_font *font, uint32_t c)
 
 /* ---- the R3DSR backend: what a command draws ---- */
 
-/* An opaque rectangle, clipped to the buffer and the band; text does not move blend_phase. */
-static void ink(r3_context *ctx, int64_t x, int64_t y, int64_t w, int64_t h, uint16_t color)
+/* The rows text may draw: the band, the buffer and the command's clip_top .. clip_bottom - 1. */
+typedef struct { int64_t top, bottom; } rows;
+
+static rows rows_of(const r3_context *ctx, int64_t clip_top, int64_t clip_bottom)
 {
-    int64_t top = ctx->band_begin > 0 ? ctx->band_begin : 0, bottom = ctx->band_end < ctx->height ? ctx->band_end : ctx->height;
+    rows r = { ctx->band_begin > 0 ? ctx->band_begin : 0, ctx->band_end < ctx->height ? ctx->band_end : ctx->height };
+    if (clip_top > r.top) r.top = clip_top;
+    if (clip_bottom < r.bottom) r.bottom = clip_bottom;
+    return r;
+}
+
+/* An opaque rectangle, clipped to the buffer and the rows; text does not move blend_phase. */
+static void ink(r3_context *ctx, rows rs, int64_t x, int64_t y, int64_t w, int64_t h, uint16_t color)
+{
+    int64_t top = rs.top, bottom = rs.bottom;
     int64_t x0 = x < 0 ? 0 : x, x1 = x + w > ctx->width ? ctx->width : x + w;
     int64_t y0 = y < top ? top : y, y1 = y + h > bottom ? bottom : y + h;
     for (int64_t row = y0; row < y1; row++) {
@@ -109,29 +127,32 @@ static void ink(r3_context *ctx, int64_t x, int64_t y, int64_t w, int64_t h, uin
     }
 }
 
-static void draw_glyph(r3_context *ctx, const r3_ui_font *font, const r3_ui_glyph *g, int k, int64_t left, int64_t top, uint16_t color)
+static void draw_glyph(r3_context *ctx, rows rs, const r3_ui_font *font, const r3_ui_glyph *g, int k, int64_t left, int64_t top, uint16_t color)
 {
     int stride = (g->width + 7) / 8;
     const uint8_t *row = font->bitmap + g->bitmap;
     for (int r = 0; r < g->height; r++, row += stride) {
         int64_t y = top + (int64_t)r * k;
-        if (y + k <= ctx->band_begin || y >= ctx->band_end) continue;
+        if (y + k <= rs.top || y >= rs.bottom) continue;
         for (int c = 0; c < g->width;) {
             if (!(row[c >> 3] & (0x80 >> (c & 7)))) { c++; continue; }
             int run = 1; /* runs of ink as one rectangle */
             while (c + run < g->width && (row[(c + run) >> 3] & (0x80 >> ((c + run) & 7)))) run++;
-            ink(ctx, left + (int64_t)c * k, y, (int64_t)run * k, k, color);
+            ink(ctx, rs, left + (int64_t)c * k, y, (int64_t)run * k, k, color);
             c += run;
         }
     }
 }
 
 /* One line of text, the pen starting at x and the line's top at y, stopping before a character would cross
-   max_x. Positions are 64-bit so that text placed anywhere, however far off screen, cannot overflow. */
-static void glyphs(r3_context *ctx, const r3_ui_font *font, int k, int64_t x, int64_t y, uint16_t color, const char *text, size_t length, int64_t max_x)
+   max_x, drawing only rows clip_top .. clip_bottom - 1. Positions are 64-bit so that text placed anywhere, however
+   far off screen, cannot overflow. */
+static void glyphs(r3_context *ctx, const r3_ui_font *font, int k, int64_t x, int64_t y, uint16_t color, const char *text,
+                   size_t length, int64_t max_x, int64_t clip_top, int64_t clip_bottom)
 {
     if (!font || k <= 0) return;
-    if (y + 384 * (int64_t)k <= ctx->band_begin || y - 128 * (int64_t)k >= ctx->band_end) return; /* any glyph's rows */
+    rows rs = rows_of(ctx, clip_top, clip_bottom);
+    if (rs.top >= rs.bottom || y + 384 * (int64_t)k <= rs.top || y - 128 * (int64_t)k >= rs.bottom) return; /* any glyph's rows */
     size_t i = 0;
     while (i < length) {
         const r3_ui_glyph *g = glyph_of(font, r3_ui_utf8_next(text, length, &i));
@@ -139,7 +160,7 @@ static void glyphs(r3_context *ctx, const r3_ui_font *font, int k, int64_t x, in
         if (g->width && g->height) {
             int64_t left = x + (int64_t)g->x * k, right = left + (int64_t)g->width * k;
             if (right > max_x || left >= ctx->width) return;
-            if (right > 0) draw_glyph(ctx, font, g, k, left, y + (int64_t)g->y * k, color);
+            if (right > 0) draw_glyph(ctx, rs, font, g, k, left, y + (int64_t)g->y * k, color);
         }
         x += (int64_t)g->advance * k;
     }
@@ -150,7 +171,8 @@ void r3_ui_render(r3_context *ctx, const r3_ui *ui)
     for (int i = 0; i < ui->command_count; i++) {
         const r3_ui_command *c = &ui->commands[i];
         if (c->type == R3_UI_RECT) r3_fill_rect(ctx, c->x, c->y, c->w, c->h, c->color, c->alpha);
-        else if (c->type == R3_UI_GLYPHS) glyphs(ctx, c->font, c->scale, c->x, c->y, c->color, ui->text + c->text, c->length, c->w);
+        else if (c->type == R3_UI_GLYPHS)
+            glyphs(ctx, c->font, c->scale, c->x, c->y, c->color, ui->text + c->text, c->length, c->w, c->clip_top, c->clip_bottom);
     }
 }
 
@@ -177,6 +199,14 @@ static r3_ui_command *next_command(r3_ui *ui)
 
 static void emit_rect(r3_ui *ui, int x, int y, int w, int h, uint16_t color, uint8_t alpha)
 {
+    if (ui->clip_w >= 0) { /* inside a list: only what is in its box */
+        int64_t x0 = x > ui->clip_x ? x : ui->clip_x, y0 = y > ui->clip_y ? y : ui->clip_y;
+        int64_t x1 = (int64_t)x + w, y1 = (int64_t)y + h;
+        if (x1 > (int64_t)ui->clip_x + ui->clip_w) x1 = (int64_t)ui->clip_x + ui->clip_w;
+        if (y1 > (int64_t)ui->clip_y + ui->clip_h) y1 = (int64_t)ui->clip_y + ui->clip_h;
+        if (x1 <= x0 || y1 <= y0) return;
+        x = (int)x0; y = (int)y0; w = (int)(x1 - x0); h = (int)(y1 - y0);
+    }
     if (!ui->commands) { r3_fill_rect(ui->ctx, x, y, w, h, color, alpha); return; }
     if (!alpha || w <= 0 || h <= 0) return; /* nothing r3_fill_rect would draw */
     r3_ui_command *c = next_command(ui);
@@ -344,11 +374,13 @@ static void put_line(r3_ui *ui, face f, int64_t x, int64_t y, uint16_t color, r3
     int edges = edge == R3_UI_OUTLINE ? 8 : edge == R3_UI_SHADOW ? 1 : 0;
     if (!length || x < -FAR_OFF || x > FAR_OFF || y < -FAR_OFF || y > FAR_OFF) return;
     int64_t k = f.k;
+    int64_t top = ui->clip_w >= 0 ? ui->clip_y : INT32_MIN, bottom = ui->clip_w >= 0 ? (int64_t)ui->clip_y + ui->clip_h : INT32_MAX;
+    if (y + 384 * k <= top || y - 128 * k >= bottom) return; /* no row of it in the list's box */
     if (!ui->commands) {
         for (int e = 0; e < edges; e++)
             glyphs(ui->ctx, f.font, f.k, x + offsets[e][0] * k, y + offsets[e][1] * k, edge_color, text, length,
-                   max_x == NO_CLIP ? NO_CLIP : max_x + offsets[e][0] * k);
-        glyphs(ui->ctx, f.font, f.k, x, y, color, text, length, max_x);
+                   max_x == NO_CLIP ? NO_CLIP : max_x + offsets[e][0] * k, top, bottom);
+        glyphs(ui->ctx, f.font, f.k, x, y, color, text, length, max_x, top, bottom);
         return;
     }
     if (length > ui->text_capacity - ui->text_count) { ui->dropped_commands += edges + 1; return; }
@@ -366,6 +398,8 @@ static void put_line(r3_ui *ui, face f, int64_t x, int64_t y, uint16_t color, r3
         c->y = clamp_int(y + dy * k);
         c->w = clamp_int(max_x == NO_CLIP ? NO_CLIP : max_x + dx * k);
         c->color = e < edges ? edge_color : color;
+        c->clip_top = (int32_t)top;
+        c->clip_bottom = (int32_t)bottom;
         c->text = at;
         c->length = (uint32_t)length;
     }
@@ -392,20 +426,27 @@ static void widget_text(r3_ui *ui, int64_t x, int64_t y, uint16_t color, const c
     put_line(ui, body_face(ui), x, y, color, R3_UI_PLAIN, 0, text, length, max_x);
 }
 
+/* UTF-8 cut at `length` bytes: back to the start of a character cut in half at the end */
+static size_t whole_characters(const char *text, size_t length)
+{
+    size_t lead = length;
+    while (lead > 0 && length - lead < 4 && ((unsigned char)text[lead - 1] & 0xC0) == 0x80) lead--;
+    if (lead > 0) {
+        unsigned c = (unsigned char)text[lead - 1];
+        size_t need = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+        if (length - (lead - 1) < need) length = lead - 1;
+    }
+    return length;
+}
+
 /* vsnprintf, and a character cut in half at the end dropped */
 static size_t format_text(char *out, const char *format, va_list args)
 {
     int n = vsnprintf(out, R3_UI_FORMAT_BYTES, format, args);
     if (n < 0) { out[0] = 0; return 0; }
     size_t length = strlen(out);
-    if ((size_t)n > length) { /* cut: back to the start of the last character */
-        size_t lead = length;
-        while (lead > 0 && length - lead < 4 && ((unsigned char)out[lead - 1] & 0xC0) == 0x80) lead--;
-        if (lead > 0) {
-            unsigned c = (unsigned char)out[lead - 1];
-            size_t need = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
-            if (length - (lead - 1) < need) length = lead - 1;
-        }
+    if ((size_t)n > length) { /* cut */
+        length = whole_characters(out, length);
         out[length] = 0;
     }
     return length;
@@ -556,6 +597,111 @@ static void outline(r3_ui *ui, int x, int y, int w, int h, uint16_t color)
     emit_rect(ui, x + w - k, y + k, k, h - 2 * k, color, 255);
 }
 
+/* This frame's actions: what was pressed, and a direction held long enough repeats - at most once a frame. */
+static uint32_t actions(r3_ui *ui, const r3_ui_input *in)
+{
+    uint32_t nav = in->pressed;
+    float dt = in->dt > 0.0f && in->dt < 1e6f ? in->dt : 0.0f; /* NaN and nonsense: no time passed */
+    for (int d = 0; d < 4; d++) {
+        uint32_t bit = 1u << d;
+        if (in->pressed & bit) ui->repeat_time[d] = ui->repeat_delay;
+        else if (in->held & bit) {
+            ui->repeat_time[d] -= dt;
+            if (!(ui->repeat_time[d] > 0.0f)) {
+                nav |= bit;
+                ui->repeat_time[d] += ui->repeat_interval;
+                if (!(ui->repeat_time[d] >= 0.0f)) ui->repeat_time[d] = 0.0f;
+            }
+        }
+    }
+    return nav;
+}
+
+static const r3_ui_focusable *find_focusable(const r3_ui_focusable *list, int count, uint32_t id, uint32_t scope)
+{
+    for (int i = 0; i < count && id; i++)
+        if (list[i].id == id && list[i].scope == scope) return &list[i];
+    return NULL;
+}
+
+/* where the focus goes when a screen or window opens: its default widget, or its first */
+static uint32_t entry_focus(const r3_ui_focusable *list, int count, uint32_t scope)
+{
+    uint32_t first = 0;
+    for (int i = 0; i < count; i++) {
+        if (list[i].scope != scope) continue;
+        if (list[i].flags & R3_UI_FOCUS_DEFAULT) return list[i].id;
+        if (!first) first = list[i].id;
+    }
+    return first;
+}
+
+/* The nearest widget from `from` in direction d (0 up, 1 down, 2 left, 3 right): its middle must lie that way;
+   the gap that way counts once, the gap across twice, then the distance between middles across. */
+static const r3_ui_focusable *nearest(const r3_ui_focusable *list, int count, uint32_t scope, const r3_ui_focusable *from, int d)
+{
+    const r3_ui_focusable *best = NULL;
+    int64_t best_score = 0, best_across = 0;
+    int vertical = d < 2;
+    int64_t f0 = vertical ? from->y : from->x, f1 = f0 + (vertical ? from->h : from->w);
+    int64_t a0 = vertical ? from->x : from->y, a1 = a0 + (vertical ? from->w : from->h);
+    for (int i = 0; i < count; i++) {
+        const r3_ui_focusable *c = &list[i];
+        if (c->scope != scope || c->id == from->id) continue;
+        int64_t c0 = vertical ? c->y : c->x, c1 = c0 + (vertical ? c->h : c->w);
+        int64_t b0 = vertical ? c->x : c->y, b1 = b0 + (vertical ? c->w : c->h);
+        int ahead = d & 1 ? c0 + c1 > f0 + f1 : c0 + c1 < f0 + f1; /* middles, doubled */
+        if (!ahead) continue;
+        int64_t gap = d & 1 ? c0 - f1 : f0 - c1;
+        if (gap < 0) gap = 0;
+        int64_t across = (b0 > a0 ? b0 : a0) - (b1 < a1 ? b1 : a1);
+        if (across < 0) across = 0;
+        int64_t score = gap + 2 * across, middles = (b0 + b1) - (a0 + a1);
+        if (middles < 0) middles = -middles;
+        if (!best || score < best_score || (score == best_score && middles < best_across)) {
+            best = c;
+            best_score = score;
+            best_across = middles;
+        }
+    }
+    return best;
+}
+
+/* The directions move the focus among last frame's widgets in the open scope, wrapping round at the ends. */
+static void move_focus(r3_ui *ui)
+{
+    static const uint32_t bits[4] = { R3_UI_NAV_UP, R3_UI_NAV_DOWN, R3_UI_NAV_LEFT, R3_UI_NAV_RIGHT };
+    int d = 0;
+    while (d < 4 && !(ui->nav & bits[d])) d++;
+    if (d == 4) return;
+    int last = ui->this_frame ^ 1, count = ui->focusable_count[last];
+    const r3_ui_focusable *list = ui->focusables[last];
+    const r3_ui_focusable *current = find_focusable(list, count, ui->focus, ui->modal);
+    if (!current) { /* nothing focused yet: the first press only shows where the focus is */
+        uint32_t entry = entry_focus(list, count, ui->modal);
+        if (entry) ui->focus = entry;
+        return;
+    }
+    if (d >= 2 && (current->flags & R3_UI_FOCUS_HORIZONTAL)) return; /* left and right are the widget's */
+    const r3_ui_focusable *to = nearest(list, count, ui->modal, current, d);
+    if (!to) { /* wrap: look again from beyond the far side */
+        r3_ui_focusable from = *current;
+        int64_t edge = d & 1 ? INT64_MAX : INT64_MIN;
+        for (int i = 0; i < count; i++) {
+            if (list[i].scope != ui->modal) continue;
+            int64_t v = d < 2 ? (d & 1 ? list[i].y : (int64_t)list[i].y + list[i].h) : (d & 1 ? list[i].x : (int64_t)list[i].x + list[i].w);
+            if (d & 1 ? v < edge : v > edge) edge = v;
+        }
+        if (d == 1) from.y = (int32_t)(edge - from.h - 1);
+        if (d == 0) from.y = (int32_t)(edge + 1);
+        if (d == 3) from.x = (int32_t)(edge - from.w - 1);
+        if (d == 2) from.x = (int32_t)(edge + 1);
+        from.id = 0;
+        to = nearest(list, count, ui->modal, &from, d);
+    }
+    if (to) ui->focus = to->id;
+}
+
 void r3_ui_begin(r3_ui *ui, const r3_ui_input *input)
 {
     ui->input = *input;
@@ -563,34 +709,130 @@ void r3_ui_begin(r3_ui *ui, const r3_ui_input *input)
     ui->text_count = 0;
     ui->dropped_commands = 0;
     ui->dropped_slots = 0;
+    ui->dropped_focusables = 0;
     ui->frame++;
     ui->id_depth = 0;
     ui->next_key = 0;
+    ui->next_flags = 0;
+    ui->next_description = NULL;
+    ui->description[0] = 0;
     ui->columns = 0;
+    ui->in_modal = ui->in_list = 0;
+    ui->clip_w = -1;
+    ui->screen_changed = 0;
     update_view(ui);
-    ui->mouse_pressed = input->mouse_down && !ui->mouse_was_down;
-    ui->mouse_released = !input->mouse_down && ui->mouse_was_down;
-    ui->last_focus_count = ui->focus_count;
-    ui->focus_count = 0;
-    int count = ui->last_focus_count;
-    if (count > 0) {
-        if (input->down) { ui->focus = ui->focus < 0 ? 0 : (ui->focus + 1) % count; ui->navigating = 1; }
-        if (input->up) { ui->focus = ui->focus <= 0 ? count - 1 : ui->focus - 1; ui->navigating = 1; }
-        if (ui->focus >= count) ui->focus = count - 1;
+    ui->pointer_pressed = input->pointer_down && !ui->pointer_was_down;
+    ui->pointer_released = !input->pointer_down && ui->pointer_was_down;
+    if (input->pointer_x != ui->last_pointer_x || input->pointer_y != ui->last_pointer_y) {
+        int inside = ui->ctx && input->pointer_x >= 0 && input->pointer_y >= 0 && input->pointer_x < ui->ctx->width &&
+                     input->pointer_y < ui->ctx->height;
+        if (inside && ui->last_pointer_x != INT32_MIN) ui->navigating = 0; /* the mouse moved: it leads now */
+        ui->last_pointer_x = input->pointer_x;
+        ui->last_pointer_y = input->pointer_y;
     }
-    if (input->left || input->right || input->activate) ui->navigating = 1;
+    ui->nav = actions(ui, input);
+    ui->this_frame ^= 1;
+    ui->focusable_count[ui->this_frame] = 0;
+    ui->modal_at_begin = ui->modal;
+    int shown = ui->navigating || ui->focus_clicked;
+    if (ui->nav) ui->navigating = 1, ui->focus_clicked = 0;
+    if (!shown && ui->focus) /* the mouse led, the focus hidden where keys left it: the first press only shows it */
+        ui->nav &= ~(uint32_t)(R3_UI_NAV_UP | R3_UI_NAV_DOWN | R3_UI_NAV_LEFT | R3_UI_NAV_RIGHT | R3_UI_NAV_CONFIRM);
+    move_focus(ui);
 }
 
 void r3_ui_end(r3_ui *ui)
 {
-    if (ui->mouse_released) ui->held = 0;
-    ui->mouse_was_down = ui->input.mouse_down;
     if (ui->in_panel) r3_ui_panel_end(ui);
+    ui->in_modal = 0;
+    if (ui->nav & R3_UI_NAV_CANCEL) { /* back: out of the window open at the start of the frame, or a screen */
+        if (ui->modal && ui->modal == ui->modal_at_begin) r3_ui_modal_close(ui);
+        else if (!ui->modal_at_begin && !ui->screen_changed && ui->screen_depth > 1) r3_ui_screen_pop(ui);
+    }
+    int count = ui->focusable_count[ui->this_frame];
+    const r3_ui_focusable *list = ui->focusables[ui->this_frame];
+    if (ui->screen_changed) ui->focusable_count[ui->this_frame] = 0; /* the next frame must not look at the old screen */
+    else if (ui->focus && !find_focusable(list, count, ui->focus, ui->modal))
+        ui->focus = ui->navigating ? entry_focus(list, count, ui->modal) : 0; /* its widget went, or a window opened */
+    else if (!ui->focus && ui->navigating) ui->focus = entry_focus(list, count, ui->modal);
+    if (ui->pointer_released) ui->held = 0;
+    ui->pointer_was_down = ui->input.pointer_down;
+}
+
+/* ---- focus, screens and windows ---- */
+
+void r3_ui_default_focus(r3_ui *ui) { ui->next_flags |= R3_UI_FOCUS_DEFAULT; }
+void r3_ui_describe(r3_ui *ui, const char *text) { ui->next_description = text; }
+const char *r3_ui_description(const r3_ui *ui) { return ui->description; }
+
+void r3_ui_screen_push(r3_ui *ui, int screen)
+{
+    if (ui->screen_depth > 0) ui->screens[ui->screen_depth - 1].focus = ui->focus;
+    if (ui->screen_depth < R3_UI_SCREEN_DEPTH) ui->screen_depth++; /* full: the top is replaced */
+    ui->screens[ui->screen_depth - 1].screen = screen;
+    ui->screens[ui->screen_depth - 1].focus = 0;
+    ui->focus = 0;
+    ui->held = 0;
+    ui->modal = 0;
+    ui->screen_changed = 1;
+}
+
+void r3_ui_screen_pop(r3_ui *ui)
+{
+    if (ui->screen_depth <= 0) return;
+    ui->screen_depth--;
+    ui->focus = ui->screen_depth > 0 ? ui->screens[ui->screen_depth - 1].focus : 0;
+    ui->held = 0;
+    ui->modal = 0;
+    ui->screen_changed = 1;
+}
+
+int r3_ui_screen(const r3_ui *ui) { return ui->screen_depth > 0 ? ui->screens[ui->screen_depth - 1].screen : 0; }
+
+static uint32_t modal_id(const char *label) { return hash_label(0x4D4F4441u, label); }
+
+void r3_ui_modal_open(r3_ui *ui, const char *label)
+{
+    uint32_t id = modal_id(label);
+    if (ui->modal == id) return;
+    if (!ui->modal) ui->modal_return = ui->focus;
+    ui->modal = id;
+    ui->held = 0;
+}
+
+void r3_ui_modal_close(r3_ui *ui)
+{
+    if (!ui->modal) return;
+    ui->modal = 0;
+    ui->focus = ui->modal_return;
+    ui->held = 0;
+}
+
+int r3_ui_modal_begin(r3_ui *ui, const char *label, int width)
+{
+    if (!ui->modal || ui->modal != modal_id(label)) return 0;
+    if (ui->in_panel) r3_ui_panel_end(ui);
+    emit_rect(ui, 0, 0, ui->ctx->width, ui->ctx->height, ui->style.dim, ui->style.dim_alpha);
+    /* centred on the screen, as high as it was last frame */
+    int64_t screen_w = ui->virtual_width ? ui->virtual_width : ui->ctx->width / ui->unit;
+    int64_t screen_h = ui->virtual_height ? ui->virtual_height : ui->ctx->height / ui->unit;
+    int slot = find_slot(ui, hash_label(0x50414E45u ^ id_seed(ui), label)), count;
+    r3_ui_slot *table = slot_table(ui, &count);
+    int64_t height = slot >= 0 ? table[slot].size[1] / ui->unit : 0;
+    ui->in_modal = 1;
+    r3_ui_panel_begin(ui, label, clamp_int((screen_w - width) / 2), clamp_int((screen_h - height) / 2), width, 0);
+    return 1;
+}
+
+void r3_ui_modal_end(r3_ui *ui)
+{
+    if (ui->in_panel) r3_ui_panel_end(ui);
+    ui->in_modal = 0;
 }
 
 /* ---- layout ---- */
 
-typedef struct { int x, y, w, h, hovered, held, clicked, focused; } widget;
+typedef struct { int x, y, w, h, hovered, held, clicked, focused, active; } widget;
 
 static int body_line(const r3_ui *ui) { return font_or_default(ui->style.font)->line_height; }
 
@@ -616,7 +858,7 @@ static void set_cells(r3_ui *ui, int columns, const int *widths, int cell_width,
     if (columns < 1) { ui->columns = 0; return; }
     if (columns > R3_UI_MAX_COLUMNS) columns = R3_UI_MAX_COLUMNS;
     int64_t u = ui->unit, gap = (int64_t)ui->style.spacing * ui->scale;
-    int64_t inner = ((int64_t)ui->panel_width - 2 * (int64_t)ui->style.padding * px(ui)) / u;
+    int64_t inner = (int64_t)ui->inner_width / u;
     int64_t size[R3_UI_MAX_COLUMNS], fixed = 0, parts = 0;
     for (int i = 0; i < columns; i++) {
         int w = cell_width > 0 ? cell_width : widths ? widths[i] : -1;
@@ -663,15 +905,38 @@ void r3_ui_column(r3_ui *ui)
     ui->columns = 0;
 }
 
+static int pointer_in(const r3_ui *ui, int64_t x, int64_t y, int64_t w, int64_t h)
+{
+    int64_t px_ = ui->input.pointer_x, py = ui->input.pointer_y;
+    if (px_ < x || px_ >= x + w || py < y || py >= y + h) return 0;
+    if (ui->clip_w < 0) return 1;
+    return px_ >= ui->clip_x && px_ < (int64_t)ui->clip_x + ui->clip_w && py >= ui->clip_y && py < (int64_t)ui->clip_y + ui->clip_h;
+}
+
+/* the widgets of the open window answer, or with none open those of the screen */
+static int scope_open(const r3_ui *ui) { return (ui->in_modal ? ui->modal : 0) == ui->modal; }
+
+static void keep_description(r3_ui *ui, const char *text)
+{
+    size_t length = 0;
+    while (length < sizeof ui->description - 1 && text[length]) length++;
+    length = whole_characters(text, length);
+    memcpy(ui->description, text, length);
+    ui->description[length] = 0;
+}
+
 /* Takes the next line or cell of the panel and works out what the mouse and the keys do to it. */
-static widget place(r3_ui *ui, const char *label, int height, int focusable)
+static widget place(r3_ui *ui, const char *label, int height, int focusable, uint32_t flags)
 {
     widget w;
     memset(&w, 0, sizeof w);
     uint32_t id = widget_id(ui, label);
-    int pad = ui->style.padding * px(ui);
+    const char *description = ui->next_description;
+    flags |= ui->next_flags;
+    ui->next_description = NULL;
+    ui->next_flags = 0;
     if (ui->columns > 0) {
-        w.x = ui->panel_x + pad + ui->cell_x[ui->column];
+        w.x = ui->inner_x + ui->cell_x[ui->column];
         w.y = ui->cursor_y;
         w.w = ui->cell_width[ui->column];
         w.h = ui->cell_height > 0 ? ui->cell_height : row_height(ui);
@@ -681,27 +946,45 @@ static widget place(r3_ui *ui, const char *label, int height, int focusable)
             if (!ui->repeat) ui->columns = 0;
         }
     } else {
-        w.x = ui->panel_x + pad;
+        w.x = ui->inner_x;
         w.y = ui->cursor_y;
-        w.w = ui->panel_width - 2 * pad;
+        w.w = ui->inner_width;
         w.h = height;
         ui->cursor_y = coord((int64_t)ui->cursor_y + height + ui->style.spacing * px(ui));
     }
     if (!focusable) return w;
-    int index = ui->focus_count++;
-    w.focused = ui->focus == index;
-    const r3_ui_input *in = &ui->input;
-    w.hovered = in->mouse_x >= w.x && in->mouse_x < w.x + w.w && in->mouse_y >= w.y && in->mouse_y < w.y + w.h;
-    if (w.hovered && ui->mouse_pressed) {
+    int at = ui->focusable_count[ui->this_frame];
+    if (at < R3_UI_MAX_FOCUSABLE) {
+        r3_ui_focusable *f = &ui->focusables[ui->this_frame][at];
+        f->id = id;
+        f->scope = ui->in_modal ? ui->modal : 0;
+        f->x = w.x; f->y = w.y; f->w = w.w; f->h = w.h;
+        f->flags = flags;
+        ui->focusable_count[ui->this_frame] = at + 1;
+    } else ui->dropped_focusables++;
+    w.active = scope_open(ui);
+    if (!w.active) return w; /* behind a modal window: deaf */
+    w.focused = id && ui->focus == id;
+    w.hovered = pointer_in(ui, w.x, w.y, w.w, w.h);
+    if (w.hovered && ui->pointer_pressed) {
         ui->held = id;
-        ui->focus = index;
+        ui->focus = id;
         ui->navigating = 0;
+        ui->focus_clicked = 1; /* where the mouse is: CONFIRM presses it at once */
         w.focused = 1;
     }
-    w.held = ui->held == id;
-    w.clicked = (w.held && ui->mouse_released && w.hovered) || (w.focused && in->activate);
+    w.held = id && ui->held == id;
+    w.clicked = (w.held && ui->pointer_released && w.hovered) || (w.focused && (ui->nav & R3_UI_NAV_CONFIRM));
+    if (w.focused && ui->in_list && ui->navigating) { /* keep it in the list's view, from the next frame on */
+        if (w.y < ui->list_y) ui->list_follow = w.y - ui->list_y;
+        else if ((int64_t)w.y + w.h > (int64_t)ui->list_y + ui->list_h) ui->list_follow = w.y + w.h - (ui->list_y + ui->list_h);
+    }
+    if (description && ((w.focused && ui->navigating) || w.hovered)) keep_description(ui, description);
     return w;
 }
+
+/* lit: under the mouse, or focused while keys lead */
+static int lit(const r3_ui *ui, const widget *w) { return w->hovered || (w->focused && ui->navigating); }
 
 /* where something `size` high sits in the middle of the widget, upright */
 static int middle(const r3_ui *ui, const widget *w, int size) { return w->y + (int)half(ui, (int64_t)w->h - size); }
@@ -714,7 +997,11 @@ static void draw_focus(r3_ui *ui, const widget *w)
 
 void r3_ui_panel_begin(r3_ui *ui, const char *title, int x, int y, int width, int height)
 {
-    if (ui->in_panel) r3_ui_panel_end(ui);
+    if (ui->in_panel) {
+        int modal = ui->in_modal;
+        r3_ui_panel_end(ui);
+        ui->in_modal = modal;
+    }
     ui->in_panel = 1;
     ui->columns = 0;
     ui->panel_id = hash_label(0x50414E45u ^ id_seed(ui), title);
@@ -740,14 +1027,18 @@ void r3_ui_panel_begin(r3_ui *ui, const char *title, int x, int y, int width, in
     put_line(ui, title_face, x + s->padding * 2 * k, y + s->padding * k, s->title_text, R3_UI_PLAIN, 0, title,
              visible_length(title), (int64_t)x + width - s->padding * k);
     ui->cursor_y = y + title_height + s->spacing * 2 * k;
+    ui->inner_x = x + s->padding * k;
+    ui->inner_width = width - 2 * s->padding * k;
 }
 
 void r3_ui_panel_end(r3_ui *ui)
 {
     if (!ui->in_panel) return;
+    if (ui->in_list) r3_ui_list_end(ui);
     finish_line(ui);
     ui->columns = 0;
     ui->in_panel = 0;
+    ui->in_modal = 0;
     int count;
     r3_ui_slot *table = slot_table(ui, &count);
     if (ui->panel_slot >= 0 && ui->panel_slot < count && table[ui->panel_slot].id == ui->panel_id) {
@@ -755,6 +1046,65 @@ void r3_ui_panel_end(r3_ui *ui)
         table[ui->panel_slot].size[1] = ui->cursor_y - ui->panel_y + ui->style.spacing * px(ui);
     }
     ui->panel_slot = -1;
+}
+
+/* ---- scrolling lists ---- */
+
+void r3_ui_list_begin(r3_ui *ui, const char *name, int height)
+{
+    if (ui->in_list) r3_ui_list_end(ui);
+    r3_ui_column(ui);
+    int k = px(ui), u = ui->unit, count;
+    ui->list_slot = find_slot(ui, hash_label(0x4C495354u ^ ui->panel_id ^ id_seed(ui), name));
+    r3_ui_slot *table = slot_table(ui, &count), *s = ui->list_slot >= 0 ? &table[ui->list_slot] : NULL;
+    int x = ui->inner_x, y = ui->cursor_y, w = ui->inner_width, h = height > 0 ? coord((int64_t)height * u) : 0;
+    int64_t content = s ? (int64_t)s->size[1] * u : 0, scroll = s ? (int64_t)s->size[0] * u : 0;
+    int64_t step = row_height(ui) + (int64_t)ui->style.spacing * k;
+    if (scope_open(ui) && pointer_in(ui, x, y, w, h)) scroll += (int64_t)ui->input.scroll * step;
+    int64_t most = content > h ? content - h : 0;
+    scroll = scroll < 0 ? 0 : scroll > most ? most : scroll;
+    ui->list_bar = content > h;
+    ui->list_x = x; ui->list_y = y; ui->list_w = w; ui->list_h = h;
+    ui->list_scroll = (int)(scroll / u * u);
+    ui->list_follow = 0;
+    ui->list_top = coord((int64_t)y - ui->list_scroll);
+    ui->saved_inner_x = ui->inner_x;
+    ui->saved_inner_width = ui->inner_width;
+    ui->saved_clip[0] = ui->clip_x; ui->saved_clip[1] = ui->clip_y;
+    ui->saved_clip[2] = ui->clip_w; ui->saved_clip[3] = ui->clip_h;
+    if (ui->list_bar) ui->inner_width = w - 3 * k > 0 ? w - 3 * k : 0; /* room for the bar */
+    ui->clip_x = x; ui->clip_y = y; ui->clip_w = w; ui->clip_h = h;
+    ui->cursor_y = ui->list_top;
+    ui->in_list = 1;
+}
+
+void r3_ui_list_end(r3_ui *ui)
+{
+    if (!ui->in_list) return;
+    r3_ui_column(ui);
+    ui->in_list = 0;
+    int k = px(ui), u = ui->unit, count;
+    int64_t content = (int64_t)ui->cursor_y - ui->list_top - (int64_t)ui->style.spacing * k;
+    if (content < 0) content = 0;
+    ui->clip_x = ui->saved_clip[0]; ui->clip_y = ui->saved_clip[1];
+    ui->clip_w = ui->saved_clip[2]; ui->clip_h = ui->saved_clip[3];
+    ui->inner_x = ui->saved_inner_x;
+    ui->inner_width = ui->saved_inner_width;
+    r3_ui_slot *table = slot_table(ui, &count);
+    if (ui->list_slot >= 0 && ui->list_slot < count) {
+        table[ui->list_slot].size[0] = (int32_t)(((int64_t)ui->list_scroll + ui->list_follow) / u);
+        table[ui->list_slot].size[1] = (int32_t)(content / u);
+    }
+    if (ui->list_bar && content > ui->list_h) { /* the bar, in whole UI pixels */
+        int64_t h = ui->list_h / u, all = content / u, thumb = h * h / (all > 0 ? all : 1), most = all - h;
+        if (thumb < 4 * ui->scale) thumb = 4 * ui->scale;
+        if (thumb > h) thumb = h;
+        int64_t at = most > 0 ? (h - thumb) * (ui->list_scroll / u) / most : 0;
+        int bar_x = ui->list_x + ui->list_w - 2 * k;
+        emit_rect(ui, bar_x, ui->list_y, 2 * k, ui->list_h, ui->style.widget, 255);
+        emit_rect(ui, bar_x, clamp_int(ui->list_y + at * u), 2 * k, clamp_int(thumb * u), ui->style.accent, 255);
+    }
+    ui->cursor_y = coord((int64_t)ui->list_y + ui->list_h + (int64_t)ui->style.spacing * k);
 }
 
 /* ---- widgets ---- */
@@ -767,7 +1117,7 @@ void r3_ui_label(r3_ui *ui, const char *format, ...)
     size_t length = format_text(text, format, args);
     va_end(args);
     int k = px(ui);
-    widget w = place(ui, NULL, body_line(ui) * k, 0);
+    widget w = place(ui, NULL, body_line(ui) * k, 0, 0);
     int64_t x = w.x;
     if (ui->style.label_align != R3_UI_LEFT) {
         int64_t room = (int64_t)w.w - measure(body_face(ui), text, length, 0, NULL);
@@ -776,32 +1126,36 @@ void r3_ui_label(r3_ui *ui, const char *format, ...)
     widget_text(ui, x, middle(ui, &w, body_line(ui) * k), ui->style.text, text, length, (int64_t)w.x + w.w);
 }
 
+/* text in the middle of a widget's width, or from its padding when it is wider */
+static void centred_text(r3_ui *ui, const widget *w, int64_t left, int64_t right, uint16_t color, const char *text, size_t length)
+{
+    int64_t width = measure(body_face(ui), text, length, 0, NULL), pad = (int64_t)ui->style.padding * px(ui);
+    int64_t tx = left + half(ui, right - left - width);
+    if (tx < left + pad) tx = left + pad;
+    widget_text(ui, tx, middle(ui, w, body_line(ui) * px(ui)), color, text, length, right);
+}
+
 int r3_ui_button(r3_ui *ui, const char *label)
 {
-    widget w = place(ui, label, row_height(ui), 1);
+    widget w = place(ui, label, row_height(ui), 1, 0);
     const r3_ui_style *s = &ui->style;
-    int k = px(ui);
-    uint16_t fill = w.held && w.hovered ? s->widget_held : (w.hovered || w.focused) ? s->widget_hot : s->widget;
+    uint16_t fill = w.held && w.hovered ? s->widget_held : lit(ui, &w) ? s->widget_hot : s->widget;
     emit_rect(ui, w.x, w.y, w.w, w.h, fill, 255);
-    size_t length = visible_length(label);
-    int64_t text_width = measure(body_face(ui), label, length, 0, NULL);
-    int64_t tx = w.x + half(ui, w.w - text_width);
-    if (tx < w.x + s->padding * k) tx = w.x + s->padding * k;
-    widget_text(ui, tx, middle(ui, &w, body_line(ui) * k), s->text, label, length, (int64_t)w.x + w.w);
+    centred_text(ui, &w, w.x, (int64_t)w.x + w.w, s->text, label, visible_length(label));
     draw_focus(ui, &w);
     return w.clicked;
 }
 
 int r3_ui_checkbox(r3_ui *ui, const char *label, int *value)
 {
-    widget w = place(ui, label, row_height(ui), 1);
+    widget w = place(ui, label, row_height(ui), 1, R3_UI_FOCUS_HORIZONTAL);
     const r3_ui_style *s = &ui->style;
     int k = px(ui), before = *value != 0;
     if (w.clicked) *value = !before;
-    if (w.focused && ui->input.left) *value = 0;
-    if (w.focused && ui->input.right) *value = 1;
+    if (w.focused && (ui->nav & R3_UI_NAV_LEFT)) *value = 0;
+    if (w.focused && (ui->nav & R3_UI_NAV_RIGHT)) *value = 1;
     int box = row_height(ui) < w.h ? row_height(ui) : w.h, by = middle(ui, &w, box);
-    emit_rect(ui, w.x, by, box, box, (w.hovered || w.focused) ? s->widget_hot : s->widget, 255);
+    emit_rect(ui, w.x, by, box, box, lit(ui, &w) ? s->widget_hot : s->widget, 255);
     if (*value) emit_rect(ui, w.x + 3 * k, by + 3 * k, box - 6 * k, box - 6 * k, s->accent, 255);
     widget_text(ui, (int64_t)w.x + box + 2 * s->padding * k, middle(ui, &w, body_line(ui) * k), s->text, label,
                 visible_length(label), (int64_t)w.x + w.w);
@@ -817,35 +1171,121 @@ static int filled(const r3_ui *ui, int length, float t)
     return (int)((float)(length / ui->unit) * t + 0.5f) * ui->unit;
 }
 
-int r3_ui_slider(r3_ui *ui, const char *label, float *value, float min, float max)
+/* A slider of floats, or of whole numbers (whole: steps of 1, shown without decimals). */
+static int slider(r3_ui *ui, const char *label, float *value, float min, float max, int whole)
 {
-    widget w = place(ui, label, row_height(ui), 1);
+    widget w = place(ui, label, row_height(ui), 1, R3_UI_FOCUS_HORIZONTAL);
     const r3_ui_style *s = &ui->style;
     int k = px(ui);
     float before = *value, range = max - min;
-    if (w.held && ui->input.mouse_down && w.w > 1) {
-        float t = (float)(ui->input.mouse_x - w.x) / (float)(w.w - 1);
+    if (w.held && ui->input.pointer_down && w.w > 1) {
+        float t = (float)(ui->input.pointer_x - w.x) / (float)(w.w - 1);
         *value = min + (t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t) * range;
+        if (whole) *value = floorf(*value + 0.5f);
     }
-    if (w.focused && ui->input.left) *value -= range * 0.05f;
-    if (w.focused && ui->input.right) *value += range * 0.05f;
+    float step = whole ? 1.0f : range * 0.05f;
+    if (w.focused && (ui->nav & R3_UI_NAV_LEFT)) *value -= step;
+    if (w.focused && (ui->nav & R3_UI_NAV_RIGHT)) *value += step;
     if (min <= max) *value = *value < min ? min : *value > max ? max : *value;
     float t = range != 0.0f ? (*value - min) / range : 0.0f;
-    emit_rect(ui, w.x, w.y, w.w, w.h, (w.hovered || w.focused) ? s->widget_hot : s->widget, 255);
+    emit_rect(ui, w.x, w.y, w.w, w.h, lit(ui, &w) ? s->widget_hot : s->widget, 255);
     emit_rect(ui, w.x, w.y, filled(ui, w.w, t), w.h, s->accent, 160);
     char text[R3_UI_FORMAT_BYTES];
-    int n = snprintf(text, sizeof text, "%.*s: %.2f", (int)visible_length(label), label, (double)*value);
-    size_t length = n < 0 ? 0 : strlen(text);
+    int n = whole ? snprintf(text, sizeof text, "%.*s: %.0f", (int)visible_length(label), label, (double)*value)
+                  : snprintf(text, sizeof text, "%.*s: %.2f", (int)visible_length(label), label, (double)*value);
+    size_t length = n < 0 ? 0 : whole_characters(text, strlen(text));
     widget_text(ui, (int64_t)w.x + s->padding * 2 * k, middle(ui, &w, body_line(ui) * k), s->text, text, length,
                 (int64_t)w.x + w.w);
     draw_focus(ui, &w);
     return *value != before;
 }
 
+int r3_ui_slider(r3_ui *ui, const char *label, float *value, float min, float max)
+{
+    return slider(ui, label, value, min, max, 0);
+}
+
+int r3_ui_slider_int(r3_ui *ui, const char *label, int *value, int min, int max)
+{
+    float v = (float)*value;
+    int before = *value;
+    slider(ui, label, &v, (float)min, (float)max, 1);
+    if (v != (float)before) *value = (int)floorf(v + 0.5f);
+    return *value != before;
+}
+
+/* a small triangle, 5 font pixels high, pointing left or right, its flat side or tip at x */
+static void arrow(r3_ui *ui, int x, int y, int right, uint16_t color)
+{
+    int k = px(ui);
+    for (int r = 0; r < 5; r++) {
+        int d = r < 2 ? 2 - r : r - 2, width = 3 - d;
+        emit_rect(ui, right ? x : x + d * k, y + r * k, width * k, k, color, 255);
+    }
+}
+
+int r3_ui_choice(r3_ui *ui, const char *label, const char *const *options, int count, int *index)
+{
+    widget w = place(ui, label, row_height(ui), 1, R3_UI_FOCUS_HORIZONTAL);
+    const r3_ui_style *s = &ui->style;
+    int k = px(ui), before = *index;
+    if (count > 0) {
+        int i = *index < 0 ? 0 : *index >= count ? count - 1 : *index;
+        int value_x = w.x + (int)half(ui, w.w); /* the label on the left half, the option on the right */
+        if (w.held && ui->pointer_released && w.hovered && ui->input.pointer_x >= value_x)
+            i += ui->input.pointer_x < value_x + (int)half(ui, (int64_t)w.x + w.w - value_x) ? -1 : 1;
+        else if (w.clicked) i = (i + 1) % count; /* CONFIRM, or a click on the label: the next, round */
+        if (w.focused && (ui->nav & R3_UI_NAV_LEFT)) i--;
+        if (w.focused && (ui->nav & R3_UI_NAV_RIGHT)) i++;
+        *index = i < 0 ? 0 : i >= count ? count - 1 : i;
+        emit_rect(ui, w.x, w.y, w.w, w.h, lit(ui, &w) ? s->widget_hot : s->widget, 255);
+        widget_text(ui, (int64_t)w.x + s->padding * 2 * k, middle(ui, &w, body_line(ui) * k), s->text, label,
+                    visible_length(label), value_x);
+        int ay = middle(ui, &w, 5 * k), left = value_x + s->padding * k, right = w.x + w.w - s->padding * k - 3 * k;
+        arrow(ui, left, ay, 0, *index > 0 ? s->text : s->text_dim);
+        arrow(ui, right, ay, 1, *index < count - 1 ? s->text : s->text_dim);
+        const char *option = options[*index] ? options[*index] : "";
+        centred_text(ui, &w, left + 3 * k, right, s->text, option, strlen(option));
+    } else {
+        emit_rect(ui, w.x, w.y, w.w, w.h, lit(ui, &w) ? s->widget_hot : s->widget, 255);
+        widget_text(ui, (int64_t)w.x + s->padding * 2 * k, middle(ui, &w, body_line(ui) * k), s->text, label,
+                    visible_length(label), (int64_t)w.x + w.w);
+    }
+    draw_focus(ui, &w);
+    return *index != before;
+}
+
+int r3_ui_tabs(r3_ui *ui, const char *const *labels, int count, int *selected)
+{
+    if (count <= 0) return 0;
+    if (count > R3_UI_MAX_COLUMNS) count = R3_UI_MAX_COLUMNS;
+    const r3_ui_style *s = &ui->style;
+    int before = *selected, active = scope_open(ui), k = px(ui);
+    int i = *selected < 0 ? 0 : *selected >= count ? count - 1 : *selected;
+    if (active && (ui->nav & R3_UI_NAV_TAB_PREV)) i = (i + count - 1) % count;
+    if (active && (ui->nav & R3_UI_NAV_TAB_NEXT)) i = (i + 1) % count;
+    r3_ui_row(ui, count, NULL);
+    widget cells[R3_UI_MAX_COLUMNS];
+    for (int c = 0; c < count; c++) { /* the click first, then draw with the tab it chose */
+        cells[c] = place(ui, NULL, row_height(ui), 0, 0);
+        cells[c].hovered = active && pointer_in(ui, cells[c].x, cells[c].y, cells[c].w, cells[c].h);
+        if (cells[c].hovered && ui->pointer_pressed) i = c;
+    }
+    *selected = i;
+    for (int c = 0; c < count; c++) {
+        const widget *w = &cells[c];
+        emit_rect(ui, w->x, w->y, w->w, w->h, c == i ? s->title : w->hovered ? s->widget_hot : s->widget, 255);
+        if (c == i) emit_rect(ui, w->x, w->y + w->h - 2 * k, w->w, 2 * k, s->accent, 255);
+        const char *label = labels[c] ? labels[c] : "";
+        centred_text(ui, w, w->x, (int64_t)w->x + w->w, c == i ? s->title_text : s->text_dim, label, visible_length(label));
+    }
+    return *selected != before;
+}
+
 void r3_ui_progress(r3_ui *ui, float fraction)
 {
     int bar = (body_line(ui) / 2 + 2) * px(ui);
-    widget w = place(ui, NULL, bar, 0);
+    widget w = place(ui, NULL, bar, 0, 0);
     int y = middle(ui, &w, bar);
     emit_rect(ui, w.x, y, w.w, bar, ui->style.widget, 255);
     emit_rect(ui, w.x, y, filled(ui, w.w, fraction), bar, ui->style.accent, 255);
@@ -854,6 +1294,6 @@ void r3_ui_progress(r3_ui *ui, float fraction)
 void r3_ui_separator(r3_ui *ui)
 {
     int k = px(ui);
-    widget w = place(ui, NULL, k, 0);
+    widget w = place(ui, NULL, k, 0, 0);
     emit_rect(ui, w.x, middle(ui, &w, k), w.w, k, ui->style.border, 255);
 }

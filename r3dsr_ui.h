@@ -6,9 +6,9 @@
 #define R3DSR_UI_H
 
 /*
- * Immediate-mode UI for R3DSR: text, panels, buttons, checkboxes, sliders and progress bars, drawn into the
- * context's colour buffer after the 3D scene. Nothing is allocated and nothing is kept per widget: the widgets
- * are called every frame and answer at once.
+ * Immediate-mode UI for R3DSR: text, panels, buttons, checkboxes, sliders, choices, tabs, scrolling lists, modal
+ * windows and a stack of screens, drawn into the context's colour buffer after the 3D scene. Nothing is allocated:
+ * the widgets are called every frame and answer at once.
  *
  *   r3_ui_begin(&ui, &input);
  *   r3_ui_panel_begin(&ui, "Options", 20, 20, 160, 0);
@@ -19,9 +19,13 @@
  *   r3_ui_text(&ui, 4, 4, r3_rgb565(255, 255, 0), "%d fps", fps);
  *   r3_ui_end(&ui);
  *
- * Mouse and keyboard / gamepad both work: up and down move the focus from widget to widget, activate presses
- * the focused one, left and right change sliders and checkboxes. A widget is known by its label; two widgets
- * with the same text in one panel tell themselves apart with a suffix that is not shown: "Play##level2".
+ * Mouse and keyboard / gamepad both work. The game turns its keys and buttons into actions (R3_UI_NAV_UP ...
+ * R3_UI_NAV_TAB_NEXT); the directions move the focus to the nearest widget that way, CONFIRM presses it, left and
+ * right change sliders, checkboxes and choices, CANCEL closes a modal window or goes back a screen. Moving the
+ * mouse hides the focus; the next press only shows it again, where it was (after a click it is on the widget
+ * clicked, and acts on it at once). A widget is
+ * known by its label; two widgets with the same text in one panel tell themselves apart with a suffix that is not
+ * shown, "Play##level2", or with r3_ui_push_id.
  *
  * Text is UTF-8. The two built-in fonts (r3_ui_font_small, r3_ui_font_large) are pixel fonts with ASCII,
  * Latin-1, Latin Extended-A, the typographic quotes and dashes, the bullet, the ellipsis and the euro, so
@@ -71,11 +75,19 @@ uint32_t r3_ui_utf8_next(const char *text, size_t length, size_t *i);
 
 /* ---- input, style and commands ---- */
 
+/* The actions of r3_ui_input.pressed and .held: the game binds its keys and pad buttons to them. */
+enum {
+    R3_UI_NAV_UP = 1, R3_UI_NAV_DOWN = 2, R3_UI_NAV_LEFT = 4, R3_UI_NAV_RIGHT = 8,
+    R3_UI_NAV_CONFIRM = 16, R3_UI_NAV_CANCEL = 32, R3_UI_NAV_TAB_PREV = 64, R3_UI_NAV_TAB_NEXT = 128
+};
+
 typedef struct {
-    int mouse_x, mouse_y; /* in buffer pixels */
-    int mouse_down;       /* the primary button is held */
-    /* keyboard or pad: 1 on the frame the key goes down (the platform layer turns repeats into presses) */
-    int up, down, left, right, activate, back;
+    int pointer_x, pointer_y; /* the mouse, in buffer pixels; outside the buffer (-1, -1) when there is none */
+    int pointer_down;         /* its primary button is held */
+    int scroll;               /* wheel clicks this frame; positive moves a list on, towards its end */
+    uint32_t pressed;         /* actions that went down this frame - once, not the platform's key repeats */
+    uint32_t held;            /* actions held down now: a direction held repeats (r3_ui.repeat_delay, _interval) */
+    float dt;                 /* seconds since the last frame, for the repeat */
 } r3_ui_input;
 
 typedef enum { R3_UI_LEFT, R3_UI_CENTER, R3_UI_RIGHT } r3_ui_align;
@@ -86,6 +98,8 @@ typedef struct {
     uint16_t panel, title, border;
     uint16_t widget, widget_hot, widget_held, accent, focus;
     uint8_t panel_alpha; /* 255 = solid panels */
+    uint16_t dim;         /* laid over the screen behind a modal window, */
+    uint8_t dim_alpha;    /* this opaque */
     int padding, spacing; /* in font pixels: multiplied by the scale */
     const r3_ui_font *font, *title_font; /* widgets and free text; panel titles. NULL: r3_ui_font_small */
     r3_ui_align label_align; /* of r3_ui_label in its line or cell */
@@ -114,9 +128,10 @@ typedef struct {
     uint8_t scale;          /* GLYPHS: font pixel size */
     uint8_t reserved;
     uint16_t color, reserved2;
-    int32_t x, y, w, h;     /* RECT: the rectangle. GLYPHS: the pen at the top of the line, and in w the x that no
-                               character may cross (h is not used) */
+    int32_t x, y, w, h;     /* RECT: the rectangle, clipped already. GLYPHS: the pen at the top of the line, and in
+                               w the x that no character may cross (h is not used) */
     uint32_t text, length;  /* GLYPHS: one line of UTF-8, in the text buffer given to r3_ui_record */
+    int32_t clip_top, clip_bottom; /* GLYPHS: the rows it may draw, clip_top to clip_bottom - 1 (a list's box) */
     const r3_ui_font *font; /* GLYPHS */
 } r3_ui_command;
 
@@ -140,17 +155,50 @@ typedef enum {
 #define R3_UI_BUILT_IN_SLOTS 16 /* the slot table used until r3_ui_slots gives another */
 #define R3_UI_MAX_COLUMNS 16    /* cells of a row or grid line; more are cut to this */
 #define R3_UI_ID_DEPTH 16       /* r3_ui_push_id levels that count; deeper ones are kept apart no more */
+#define R3_UI_MAX_FOCUSABLE 128 /* widgets a frame the focus can reach; past that, counted in dropped_focusables */
+#define R3_UI_SCREEN_DEPTH 8    /* r3_ui_screen_push levels; deeper pushes replace the top */
+#define R3_UI_DESCRIPTION_BYTES 256 /* the longest r3_ui_describe text kept, the terminating zero included */
+
+/* A widget the focus can move to, as the frame placed it: in buffer pixels. */
+typedef struct {
+    uint32_t id, scope;     /* scope: the modal window it is in, 0 for the screen */
+    int32_t x, y, w, h;
+    uint32_t flags;         /* R3_UI_FOCUS_ */
+} r3_ui_focusable;
+
+enum { R3_UI_FOCUS_HORIZONTAL = 1, /* left and right change it rather than move the focus */
+       R3_UI_FOCUS_DEFAULT = 2 };  /* takes the focus when its screen or window opens */
 
 typedef struct {
     r3_context *ctx;
     r3_ui_style style;
     int scale; /* font pixel size: 1 = the font as drawn, 2 = every pixel 2 x 2, ... (scale x unit at most 255) */
     r3_ui_input input;
-    int mouse_was_down, mouse_pressed, mouse_released;
+    uint32_t nav;          /* this frame's actions: input.pressed and the repeats of held directions */
+    float repeat_delay, repeat_interval; /* a held direction repeats after 0.4 s, then every 0.08 s */
+    float repeat_time[4];  /* of up, down, left, right: until the next repeat */
+    int pointer_was_down, pointer_pressed, pointer_released, last_pointer_x, last_pointer_y;
     uint32_t held;         /* the widget the mouse went down on, until it comes up */
-    int focus;             /* keyboard / pad focus: the widget's place in the frame's order, -1 = none */
-    int focus_count, last_focus_count;
-    int navigating;        /* the focus frame is drawn once keys or the pad were used */
+    uint32_t focus;        /* the keyboard / pad focus: a widget's ID, 0 = none */
+    int navigating;        /* keys or the pad were used last: the focus is shown; the mouse moving hides it */
+    int focus_clicked;     /* the focus was put by a click, not left hidden by keys */
+    /* the widgets the focus can reach: this frame's and last frame's (where the directions look) */
+    r3_ui_focusable focusables[2][R3_UI_MAX_FOCUSABLE];
+    int focusable_count[2], this_frame; /* focusables[this_frame] is being filled */
+    int dropped_focusables;
+    uint32_t next_flags;   /* r3_ui_default_focus for the next widget */
+    const char *next_description;
+    char description[R3_UI_DESCRIPTION_BYTES]; /* of the widget focused or under the mouse this frame */
+    /* screens and the modal window */
+    struct { int screen; uint32_t focus; } screens[R3_UI_SCREEN_DEPTH];
+    int screen_depth, screen_changed;
+    uint32_t modal, modal_at_begin, modal_return; /* the open window; open when the frame began; focus to return to */
+    int in_modal;
+    /* what widgets may draw into (a list's box), in buffer pixels; clip_w < 0: all of the buffer */
+    int clip_x, clip_y, clip_w, clip_h;
+    /* the list being filled */
+    int in_list, list_slot, list_x, list_y, list_w, list_h, list_scroll, list_follow, list_top, list_bar;
+    int inner_x, inner_width, saved_inner_x, saved_inner_width, saved_clip[4];
     /* the view, worked out from the buffer's size by r3_ui_virtual and r3_ui_begin */
     int virtual_width, virtual_height; /* 0: positions are buffer pixels */
     int unit;              /* buffer pixels to a UI pixel: 1, or the whole multiple of the virtual resolution */
@@ -159,7 +207,7 @@ typedef struct {
     /* the panel being filled, and how its widgets are laid out */
     int in_panel;
     uint32_t panel_id;
-    int panel_x, panel_y, panel_width, cursor_y, panel_slot;
+    int panel_x, panel_y, panel_width, cursor_y, panel_slot; /* inner_x, inner_width: where widgets go */
     int columns, column, repeat, cell_height, line_height; /* columns 0: one widget a line */
     int cell_x[R3_UI_MAX_COLUMNS], cell_width[R3_UI_MAX_COLUMNS];
     /* IDs: the r3_ui_push_id stack and an r3_ui_next_id waiting for its widget */
@@ -205,6 +253,30 @@ void r3_ui_row(r3_ui *ui, int columns, const int *widths);
 void r3_ui_grid(r3_ui *ui, int columns, int cell_width, int cell_height);
 void r3_ui_column(r3_ui *ui); /* back to one widget a line */
 
+/* ---- focus, screens and windows ---- */
+
+/* The next widget takes the focus when its screen or modal window opens (else the first one does). */
+void r3_ui_default_focus(r3_ui *ui);
+/* A line describing the next widget; r3_ui_description gives the one of the widget focused (or under the mouse)
+   this frame, "" if none: call it after the widgets and draw it where you like. */
+void r3_ui_describe(r3_ui *ui, const char *text);
+const char *r3_ui_description(const r3_ui *ui);
+
+/* A stack of screens, by numbers of the game's: draw the widgets of r3_ui_screen's. A push or pop takes effect at
+   once; the focus a screen had is given back when it is on top again. CANCEL pops, down to the first screen. */
+void r3_ui_screen_push(r3_ui *ui, int screen);
+void r3_ui_screen_pop(r3_ui *ui);
+int r3_ui_screen(const r3_ui *ui); /* 0 before the first push */
+
+/* A modal window, known by its label ("Kilépés##quit"): r3_ui_modal_open opens it; every frame after the screen's
+   widgets, if (r3_ui_modal_begin(ui, label, width)) { widgets; r3_ui_modal_end(ui); }. While it is open the screen
+   behind is dimmed and deaf, the focus stays in the window, and CANCEL or r3_ui_modal_close closes it; the focus
+   goes back to where it was. width in UI pixels; the window is centred on the screen. */
+void r3_ui_modal_open(r3_ui *ui, const char *label);
+void r3_ui_modal_close(r3_ui *ui);
+int r3_ui_modal_begin(r3_ui *ui, const char *label, int width);
+void r3_ui_modal_end(r3_ui *ui);
+
 /* ---- IDs and remembered state ---- */
 
 /* Widgets are known by their label within their panel. Inside push_id / pop_id they are also known by the values
@@ -235,6 +307,16 @@ void r3_ui_label(r3_ui *ui, const char *format, ...);
 int r3_ui_button(r3_ui *ui, const char *label);                    /* 1 when pressed */
 int r3_ui_checkbox(r3_ui *ui, const char *label, int *value);      /* 1 when changed */
 int r3_ui_slider(r3_ui *ui, const char *label, float *value, float min, float max); /* 1 when changed */
+int r3_ui_slider_int(r3_ui *ui, const char *label, int *value, int min, int max); /* steps of 1; 1 when changed */
+/* label  < option >: left and right (or a click on either half) step through the options, CONFIRM moves to the
+   next and wraps. 1 when changed. */
+int r3_ui_choice(r3_ui *ui, const char *label, const char *const *options, int count, int *index);
+/* A row of tabs: TAB_PREV and TAB_NEXT (shoulder buttons) or a click choose one. 1 when changed. */
+int r3_ui_tabs(r3_ui *ui, const char *const *labels, int count, int *selected);
+/* The widgets between list_begin and list_end scroll in a box `height` UI pixels high: the wheel scrolls it, the
+   focus moving in it keeps the focused widget in view, a bar on the right shows where it is. Not nested. */
+void r3_ui_list_begin(r3_ui *ui, const char *name, int height);
+void r3_ui_list_end(r3_ui *ui);
 void r3_ui_progress(r3_ui *ui, float fraction);
 void r3_ui_separator(r3_ui *ui);
 

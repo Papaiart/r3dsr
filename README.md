@@ -33,9 +33,11 @@ are compiled and run, and figures the engine drew itself.
   angles, and 2D lines
 - Edge anti-aliasing for a few percent of the frame: silhouettes and creases blended by the exact coverage of each
   edge pixel, while textures stay sharp
-- An immediate-mode UI: panels, buttons, checkboxes, sliders, progress bars and HUD text, in UTF-8 with two
-  built-in fonts that have the accents, driven by mouse or by keyboard and gamepad; laid out in rows and grids,
-  in a design resolution drawn sharp at a whole multiple of it, with HUD anchors inside a TV safe area
+- An immediate-mode UI: panels, buttons, checkboxes, sliders, choices, tabs, scrolling lists, confirmation windows
+  and HUD text, in UTF-8 with two built-in fonts that have the accents; whole menus work with a gamepad alone (a
+  focus that moves to the nearest widget, held directions that repeat, a stack of screens that CANCEL goes back
+  through) or with the mouse; laid out in rows and grids, in a design resolution drawn sharp at a whole multiple
+  of it, with HUD anchors inside a TV safe area
 - Optional loaders: **Wavefront OBJ + MTL**, **Quake `.map`** (Quake, Quake 2/3, Valve 220) and **IQM** with
   skeletal animation; endian- and alignment-safe, and fuzzed
 
@@ -71,7 +73,7 @@ target_link_libraries(my_game PRIVATE r3dsr::model) # renderer, UI, particles an
 | `r3dsr_model.h`, `r3dsr_model.c`, `r3dsr_obj.c`, `r3dsr_map.c`, `r3dsr_iqm.c` | Loaders and skinning (`r3dsr_model_internal.h` is private to them) |
 | `demo.c` | A benchmark: a lightmapped floor, two cubes and their shadows; prints ms per frame |
 | `examples/showcase.c` | The scene in the pictures |
-| `tests/` | Ten test programs, run by `ctest`; `tests/assets` holds the exporter files they check against |
+| `tests/` | Thirteen test programs, run by `ctest`; `tests/assets` holds the exporter files they check against |
 
 ## Drawing
 
@@ -388,7 +390,7 @@ nothing is allocated.
 r3_ui ui;
 r3_ui_init(&ui, &ctx, 2);                       /* scale 2: every font pixel 2 x 2 */
 /* each frame, after drawing the scene: */
-r3_ui_begin(&ui, &input);                       /* mouse position and button, up/down/left/right/activate/back */
+r3_ui_begin(&ui, &input);                       /* the pointer, the wheel, the actions pressed and held, dt */
 r3_ui_panel_begin(&ui, "Options", 20, 20, 200, 0);
 if (r3_ui_button(&ui, "Resume")) paused = 0;
 r3_ui_checkbox(&ui, "Shadows", &shadows);
@@ -398,10 +400,13 @@ r3_ui_text(&ui, 4, 4, r3_rgb565(255, 230, 90), "%d fps", fps);
 r3_ui_end(&ui);
 ```
 
-The mouse clicks on release (press and release on the same widget); keys and gamepads move a focus with up and
-down, press with activate and change sliders and checkboxes with left and right. Widgets are known by their
-label: `"Play##2"` shows "Play" but is a different button from `"Play##1"`. Colours, padding and panel
-transparency are in `ui.style`.
+The mouse clicks on release (press and release on the same widget). The game turns its keys and gamepad buttons
+into actions, `R3_UI_NAV_UP` ... `R3_UI_NAV_TAB_NEXT`, in `input.pressed` (this frame) and `input.held` (down);
+held directions repeat, after 0.4 s every 0.08 s. The directions move a focus to the nearest widget that way, in
+lines, grids and across panels, and wrap round; CONFIRM presses it; left and right change sliders, checkboxes and
+choices; the shoulders change tabs; CANCEL goes back. Moving the mouse hides the focus, and the next press only
+shows it again. Widgets are known by their label: `"Play##2"` shows "Play" but is a different button from
+`"Play##1"`. Colours, padding and panel transparency are in `ui.style`.
 
 Text is UTF-8, in two built-in pixel fonts (a small one, the default, and a large one for titles) with ASCII,
 Latin-1, Latin Extended-A, typographic quotes and dashes and the euro, so "Beállítások" and "Hangerő" come out
@@ -424,6 +429,40 @@ for (int i = 0; i < 12; i++) {
     r3_ui_pop_id(&ui);
 }
 r3_ui_panel_end(&ui);
+```
+
+Menus of several screens keep them on a stack: `r3_ui_screen_push` opens one, CANCEL (or `r3_ui_screen_pop`)
+goes back to the one under it with the focus where it was left. A modal window, opened with `r3_ui_modal_open`,
+dims the screen behind it and keeps the focus and the mouse to itself until CANCEL or `r3_ui_modal_close`.
+`r3_ui_list_begin` scrolls what follows in a box, by the wheel or by following the focus; `r3_ui_describe` gives
+the next widget a line that `r3_ui_description` returns while it has the focus.
+
+```c
+switch (r3_ui_screen(&ui)) {                    /* r3_ui_screen_push(&ui, MAIN) once, at the start */
+case MAIN:
+    r3_ui_panel_begin(&ui, "Főmenü", 220, 90, 200, 0);
+    if (r3_ui_button(&ui, "Beállítások")) r3_ui_screen_push(&ui, SETTINGS);
+    if (r3_ui_button(&ui, "Kilépés")) r3_ui_modal_open(&ui, "Kilépés##quit");
+    r3_ui_panel_end(&ui);
+    break;
+case SETTINGS:
+    r3_ui_panel_begin(&ui, "Beállítások", 170, 30, 300, 0);
+    r3_ui_tabs(&ui, tabs, 3, &tab);
+    r3_ui_describe(&ui, "A kép felbontása");
+    r3_ui_choice(&ui, "Felbontás", resolutions, 3, &resolution);
+    r3_ui_slider_int(&ui, "Hangerő", &volume, 0, 10);
+    if (r3_ui_button(&ui, "Vissza")) r3_ui_screen_pop(&ui);
+    r3_ui_panel_end(&ui);
+    break;
+}
+if (r3_ui_modal_begin(&ui, "Kilépés##quit", 200)) {
+    r3_ui_label(&ui, "Biztosan kilépsz?");
+    r3_ui_row(&ui, 2, NULL);
+    if (r3_ui_button(&ui, "Igen")) quit = 1;
+    r3_ui_default_focus(&ui);                   /* the window opens on "Nem" */
+    if (r3_ui_button(&ui, "Nem")) r3_ui_modal_close(&ui);
+    r3_ui_modal_end(&ui);
+}
 ```
 
 ## Loading models
@@ -483,14 +522,15 @@ faster step by step, the Win32 demo by resolution, and the eleven ideas tried, k
 
 ## Tests
 
-`ctest` runs twelve programs: the loaders against real exporter files plus fuzzing, blending and particles,
+`ctest` runs thirteen programs: the loaders against real exporter files plus fuzzing, blending and particles,
 normal mapping against plain Lambert, mipmap building and which level each surface reads, bilinear filtering
 where a texture is magnified and nowhere else, fog in every blend mode
 and across a slanted wall, the pixels of lines and wireframes with their clipping and depth tests, edge
 anti-aliasing against the coverage worked out by hand, the far plane
 and thousands of meshes under random matrices drawn with and without their bounds, a full scene
 drawn in bands against the same scene drawn whole, every UI widget by mouse and by keys, the fonts and text setting,
-and a 640 x 360 menu drawn at 1920 x 1080 against the same menu at 1x. Their expected values are worked
+a 640 x 360 menu drawn at 1920 x 1080 against the same menu at 1x, and a whole menu (settings with tabs, a
+scrolling list, back, quitting through a confirmation window) walked with nothing but gamepad actions. Their expected values are worked
 out by hand, not recorded from the renderer, and each test was checked by breaking the code it guards. To check
 the IQM conventions against the IQM project's own sample, download `mrfixit.iqm` from the
 [IQM repository](https://github.com/lsalzman/iqm/tree/master/demo) and configure with

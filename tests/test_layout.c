@@ -35,9 +35,9 @@ static r3_ui_input mouse(int x, int y, int down)
 {
     r3_ui_input in;
     memset(&in, 0, sizeof in);
-    in.mouse_x = x;
-    in.mouse_y = y;
-    in.mouse_down = down;
+    in.pointer_x = x;
+    in.pointer_y = y;
+    in.pointer_down = down;
     return in;
 }
 
@@ -118,7 +118,7 @@ static void draw_settings(uint16_t *pixels, uint16_t *z, int w, int h, int hud, 
     int bx = u.origin_x + mx * u.unit + u.unit / 2, by = u.origin_y + my * u.unit + u.unit / 2; /* the same UI pixel */
     for (int frame = 0; frame < 3; frame++) {
         r3_ui_input in = mouse(bx, by, 0);
-        in.down = frame > 0;
+        in.pressed = frame > 0 ? R3_UI_NAV_DOWN : 0;
         if (frame < 2) {
             r3_ui_record(&u, commands, 1024, text, sizeof text);
             settings_frame(&u, &in, &m, hud);
@@ -129,7 +129,7 @@ static void draw_settings(uint16_t *pixels, uint16_t *z, int w, int h, int hud, 
             r3_ui_record(&u, NULL, 0, NULL, 0);
         } else {
             r3_ui_input again = in;
-            again.down = 0;
+            again.pressed = 0;
             settings_frame(&u, &again, &m, hud); /* drawn at once, the state as the recorded frame left it */
         }
     }
@@ -431,7 +431,16 @@ static void test_rows(void)
     }
     CHECK(!pressed[0] && pressed[1] == 1 && !pressed[2], "the cell under the mouse is pressed (%d %d %d)", pressed[0],
           pressed[1], pressed[2]);
-    CHECK(ui.focus == 1, "and takes the focus");
+    int confirmed[3] = { 0, 0, 0 };
+    r3_ui_input confirm = mouse(80, top + 2, 0);
+    confirm.pressed = R3_UI_NAV_CONFIRM;
+    r3_ui_begin(&ui, &confirm);
+    r3_ui_panel_begin(&ui, "Rows", 10, 10, 200, 0);
+    r3_ui_row(&ui, 3, NULL);
+    for (int i = 0; i < 3; i++) confirmed[i] = r3_ui_button(&ui, i == 0 ? "A" : i == 1 ? "B" : "C");
+    r3_ui_panel_end(&ui);
+    r3_ui_end(&ui);
+    CHECK(!confirmed[0] && confirmed[1] && !confirmed[2], "and takes the focus: CONFIRM presses it");
 }
 
 /* ---- IDs ---- */
@@ -591,8 +600,9 @@ static void test_random(void)
         ui.safe_percent = random_size();
         r3_ui_record(&ui, frame % 3 ? few : NULL, 40, few_text, 200);
         r3_ui_input in = mouse(next_random(W + 40) - 20, next_random(H + 40) - 20, next_random(2));
-        in.down = next_random(4) == 0;
-        in.activate = next_random(5) == 0;
+        in.pressed = (uint32_t)next_random(256) & (uint32_t)next_random(256);
+        in.held = (uint32_t)next_random(256);
+        in.dt = next_random(4) * 0.05f;
         r3_ui_begin(&ui, &in);
         for (int p = 0; p < 1 + next_random(3); p++) {
             char title[8];

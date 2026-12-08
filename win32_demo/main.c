@@ -762,7 +762,7 @@ static void render_scene(float t)
 static HWND window;
 static int running = 1;
 static int key_held[256];
-static r3_ui_input ui_input;       /* presses collected between frames */
+static uint32_t ui_pressed, ui_held; /* UI actions: pressed since the last frame, held now */
 static int mouse_x = -1, mouse_y = -1, mouse_down, looking;
 static POINT look_last;
 static float look_dx, look_dy, wheel;
@@ -829,6 +829,22 @@ static void take_screenshot(void)
     save_bmp_565(path, color_buffer, width, height);
 }
 
+/* The keys bound to the UI's actions: arrows, Enter or Space, Backspace, Page Up and Page Down. */
+static uint32_t ui_action(WPARAM key)
+{
+    switch (key) {
+    case VK_UP: return R3_UI_NAV_UP;
+    case VK_DOWN: return R3_UI_NAV_DOWN;
+    case VK_LEFT: return R3_UI_NAV_LEFT;
+    case VK_RIGHT: return R3_UI_NAV_RIGHT;
+    case VK_RETURN: case VK_SPACE: return R3_UI_NAV_CONFIRM;
+    case VK_BACK: return R3_UI_NAV_CANCEL;
+    case VK_PRIOR: return R3_UI_NAV_TAB_PREV;
+    case VK_NEXT: return R3_UI_NAV_TAB_NEXT;
+    default: return 0;
+    }
+}
+
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
 {
     switch (message) {
@@ -845,14 +861,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM l
     case WM_KEYDOWN: case WM_SYSKEYDOWN: {
         int repeat = (lp >> 30) & 1;
         if (wp < 256) key_held[wp] = 1;
-        switch (wp) {
-        case VK_UP: ui_input.up = 1; break;
-        case VK_DOWN: ui_input.down = 1; break;
-        case VK_LEFT: ui_input.left = 1; break;
-        case VK_RIGHT: ui_input.right = 1; break;
-        case VK_RETURN: case VK_SPACE: ui_input.activate = 1; break;
-        case VK_BACK: ui_input.back = 1; break;
-        }
+        uint32_t action = ui_action(wp);
+        if (!repeat) ui_pressed |= action; /* the UI repeats held directions itself */
+        ui_held |= action;
         if (repeat) break;
         switch (wp) {
         case VK_ESCAPE: running = 0; break;
@@ -878,9 +889,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM l
     }
     case WM_KEYUP: case WM_SYSKEYUP:
         if (wp < 256) key_held[wp] = 0;
+        ui_held &= ~ui_action(wp);
         break;
     case WM_KILLFOCUS:
         memset(key_held, 0, sizeof key_held);
+        ui_held = 0;
         mouse_down = 0;
         if (looking) { looking = 0; ReleaseCapture(); ShowCursor(TRUE); }
         break;
@@ -942,11 +955,15 @@ static void fly(float dt)
 
 static void draw_ui(double frame_ms, double render_ms, double fps)
 {
-    r3_ui_input in = ui_input;
-    in.mouse_x = looking ? -1 : mouse_x;
-    in.mouse_y = looking ? -1 : mouse_y;
-    in.mouse_down = mouse_down;
-    memset(&ui_input, 0, sizeof ui_input);
+    r3_ui_input in;
+    memset(&in, 0, sizeof in);
+    in.pointer_x = looking ? -1 : mouse_x;
+    in.pointer_y = looking ? -1 : mouse_y;
+    in.pointer_down = mouse_down;
+    in.pressed = ui_pressed;
+    in.held = ui_held;
+    in.dt = (float)(frame_ms / 1000.0);
+    ui_pressed = 0;
     r3_ui_begin(&ui, &in);
     int s = ui.scale, line = r3_ui_line_height(&ui);
     uint16_t gold = r3_rgb565(255, 225, 120), dim = r3_rgb565(170, 180, 200);

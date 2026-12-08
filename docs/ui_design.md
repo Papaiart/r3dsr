@@ -8,7 +8,8 @@ az R3DSR) rajzol ki. Erre épülnek sorban: UTF-8 és cserélhető fontok, elren
 képernyőkkel, képek és skinek, végül HUD-elemek és animációk. Minden fázis után a meglévő demók működnek, és a
 tesztek zöldek. Külön repóba akkor költözik, amikor már R3DSR nélkül is fordul és az API stabil (6. fázis).
 
-**Állapot:** a 0. fázis (parancslista), az 1. fázis (szöveg) és a 2. fázis (elrendezés) kész, a többi terv.
+**Állapot:** a 0. fázis (parancslista), az 1. fázis (szöveg), a 2. fázis (elrendezés) és a 3. fázis (menük
+gamepaddal) kész, a többi terv.
 A 12. fejezet nyitott kérdéseit az adott fázis előtt kell eldönteni.
 
 ## 1. Cél és hatókör
@@ -90,15 +91,20 @@ typedef struct {
     uint16_t color, reserved2;  /* RGB565, mint mindenhol */
     int32_t x, y, w, h;         /* RECT: téglalap. GLYPHS: kezdőpont, és w = az x, amin karakter nem léphet át */
     uint32_t text, length;      /* GLYPHS: a karakterek helye a szövegpufferben */
-} r3_ui_command;                /* 32 bájt */
+    int32_t clip_top, clip_bottom; /* GLYPHS: a rajzolható sorok (3. fázis: a lista doboza) */
+    const r3_ui_font *font;     /* GLYPHS */
+} r3_ui_command;
 ```
 
 - A koordináták 32 bitesek: a HUD-szöveg messze a képen kívül is kezdődhet, és a 16 bit ott csonkítana.
 - A lista és a szövegpuffer a hívó tömbje (`r3_ui_record`). Egy tipikus menü 200–400 parancs.
 - Ha a lista vagy a szövegpuffer betelik, a további parancsok elmaradnak, és a `dropped_commands` nő. Semmi nem
   íródik a tömbök mögé.
+- **Vágás (3. fázis):** `CLIP` parancs helyett parancsonként. A `RECT` már a rögzítéskor a vágott téglalap, a
+  `GLYPHS` magával viszi a rajzolható sorokat. Így egy elmaradt parancs (betelt lista) nem ronthatja el a
+  többi vágását, és a sávok bármelyik parancsot önmagában rajzolhatják.
 - Később jön: `IMAGE` (kép vagy egy része, téglalapra nyújtva, színezve; 6. fejezet), `LINE` (fókuszkeret,
-  aláhúzás), `CLIP` (vágási téglalap). A 9-szeletes keret (5.3) a magban bomlik 9 `IMAGE` parancsra, így a
+  aláhúzás). A 9-szeletes keret (5.3) a magban bomlik 9 `IMAGE` parancsra, így a
   backendnek nem kell ismernie.
 
 ### 4.2 Az R3DSR backend
@@ -269,19 +275,26 @@ a menü 40, 10-nél kezdődik, a szegély érintetlen.
 
 ### 8.1 Bemenet: műveletek, nem billentyűk
 
+A 3. fázisban elkészült forma (`r3dsr_ui.h`). A régi `mouse_x`, `up`, `activate`, `back` mezők megszűntek; ez
+törő változás, a felhasználókban át kell vezetni.
+
 ```c
 typedef struct {
-    int pointer_x, pointer_y, pointer_down, pointer_present; /* egér vagy érintés; present = 0: nincs mutató */
-    int scroll;                                              /* görgő vagy jobb kar, kattintásokban */
-    uint32_t pressed, held;  /* R3_UI_NAV_UP, _DOWN, _LEFT, _RIGHT, _CONFIRM, _CANCEL, _TAB_PREV, _TAB_NEXT bitjei */
-    float dt;                /* másodperc, az animációkhoz és az ismétléshez */
+    int pointer_x, pointer_y; /* bufferpixel; a bufferen kívül (pl. -1) = nincs mutató */
+    int pointer_down;
+    int scroll;               /* görgő, kattintásokban; pozitív: lefelé */
+    uint32_t pressed, held;   /* R3_UI_NAV_UP, _DOWN, _LEFT, _RIGHT, _CONFIRM, _CANCEL, _TAB_PREV, _TAB_NEXT bitjei */
+    float dt;                 /* másodperc, az ismétléshez */
 } r3_ui_input;
 ```
 
+- A tervezett `pointer_present` nem kellett: a bufferen kívüli mutató ugyanazt jelenti.
+
 - A játék köti össze a műveleteket a billentyűkkel és a gombokkal, így az átkötés is az ő dolga.
 - **Ismétlés:** a lenyomva tartott irány 0,4 s után 0,08 s-onként ismétel. Ezt a UI számolja `held` és `dt`
-  alapján, és mindkét érték állítható. A mostani „a platform alakítja az ismétlést nyomássá” szabály
-  megszűnik.
+  alapján, és mindkét érték állítható (`ui.repeat_delay`, `ui.repeat_interval`). Egy frame legfeljebb egyszer
+  ismétel, így a hosszú vagy hibás `dt` (NaN, végtelen) nem ugrik át a listán. A `CONFIRM` és a többi nem irány
+  nem ismétel.
 
 ### 8.2 Fókusz
 
@@ -294,6 +307,24 @@ typedef struct {
   után a Beállítások gombon áll).
 - **Mutató és gamepad váltása:** ha az egér mozdul, eltűnik a fókuszkeret, és a mutató alatti widget lesz
   kiemelve; ha irányt nyomnak, a keret visszajön. Ez a mostani `navigating` továbbvitele.
+
+*A 3. fázisban elkészült így:*
+
+- A fókusz a widget ID-je (0 = nincs). A frame-ben regisztrált fókuszálható widgetek (legfeljebb
+  `R3_UI_MAX_FOCUSABLE`, 128) téglalapja és hatóköre két listában van: az idei és a tavalyi frame-é.
+- A lépés pontszáma: a távolság az irányban + 2 × az oldalirányú eltérés; döntetlennél a középpontok távolsága.
+  Ha arra nincs semmi, a túloldalról keres újra (körbeér).
+- A vízszintes widgetek (jelölőnégyzet, csúszka, választó) elnyelik a balra/jobbra irányt.
+- Az első nyomás fókusz nélkül csak megmutatja a fókuszt a belépési ponton (alapértelmezett vagy első widget). Ha
+  az egér mozdult és a fókusz rejtve maradt, az első nyomás (irány vagy `CONFIRM`) szintén csak megmutatja, ott,
+  ahol volt. Kattintás után viszont a fókusz a kattintott widgeten van, és a `CONFIRM` rögtön megnyomja.
+- A frame végén, ha a fókuszált widget eltűnt, a fókusz a belépési pontra kerül (navigálás közben) vagy 0 lesz.
+- **Képernyő-verem:** `r3_ui_screen_push/pop`, `R3_UI_SCREEN_DEPTH` (8) mély; teli veremnél a teteje cserélődik.
+  A `CANCEL` a frame végén visszalép, ha nincs nyitva ablak és a frame-ben nem váltottak képernyőt.
+- **Modális ablak:** címkével azonosítva (`r3_ui_modal_open`, `r3_ui_modal_begin/end`, `r3_ui_modal_close`).
+  Elsötétíti a képet (`style.dim`, `style.dim_alpha`), középre kerül, a mögötte lévő widgetek süketek. A `CANCEL`
+  csak azt az ablakot zárja be, amelyik a frame elején is nyitva volt; bezáráskor a fókusz visszakerül oda,
+  ahonnan megnyitották.
 
 ### 8.3 Azonosítók és tárolt állapot
 
@@ -314,14 +345,14 @@ beépített tábla 16 hely; most a panelmagasság használja. Az eredeti terv:
 | Widget | Mire | Fázis |
 |---|---|---|
 | Gomb ikonnal | Menüpontok | 4 |
-| Kapcsoló | Be/ki beállítások (a mostani jelölőnégyzet) | 3 |
-| Csúszka egész lépéssel | Hangerő 0–10, nehézség | 3 |
-| Választó (`◀ érték ▶`) | Felbontás, nyelv, nehézség: balra/jobbra lapoz egy listán. A konzolos menük alapeleme | 3 |
-| Görgethető lista | Mentések, pályák; a fókusz követése görgetéssel | 3 |
-| Fülek | Beállítások (Kép / Hang / Irányítás), `TAB_PREV` / `TAB_NEXT` (vállgombok) | 3 |
-| Modális ablak | „Biztosan kilépsz?”; elkapja a fókuszt és a `CANCEL`-t | 3 |
-| Képernyő-verem | `r3_ui_screen_push/pop`; a `CANCEL` alapból visszalép | 3 |
-| Leírássor | A fókuszált elem rövid leírása a menü alján | 3 |
+| Kapcsoló | Be/ki beállítások (a mostani jelölőnégyzet) | 3 ✔ |
+| Csúszka egész lépéssel | Hangerő 0–10, nehézség (`r3_ui_slider_int`) | 3 ✔ |
+| Választó (`◀ érték ▶`) | Felbontás, nyelv, nehézség: balra/jobbra lapoz egy listán, a végén megáll; `CONFIRM` vagy kattintás a címkén: a következő, körbe. A konzolos menük alapeleme (`r3_ui_choice`) | 3 ✔ |
+| Görgethető lista | Mentések, pályák; görgő, a fókusz követése görgetéssel, sáv (`r3_ui_list_begin/end`) | 3 ✔ |
+| Fülek | Beállítások (Kép / Hang / Irányítás), `TAB_PREV` / `TAB_NEXT` (vállgombok), körbe (`r3_ui_tabs`) | 3 ✔ |
+| Modális ablak | „Biztosan kilépsz?”; elkapja a fókuszt és a `CANCEL`-t | 3 ✔ |
+| Képernyő-verem | `r3_ui_screen_push/pop`; a `CANCEL` alapból visszalép | 3 ✔ |
+| Leírássor | A fókuszált elem rövid leírása a menü alján (`r3_ui_describe`, `r3_ui_description`) | 3 ✔ |
 | Billentyű-átkötés | Egy gomb, ami a következő lenyomást várja; a játék adja a nevet | 5 |
 | Sáv (HUD) | Életerő, kitartás; opcionálisan egy késleltetett „sérülés” szakasszal | 5 |
 | Ikon számlálóval | Lőszer, pénz, tárgyak | 5 |
@@ -357,8 +388,8 @@ beépített tábla 16 hely; most a panelmagasság használja. Az eredeti terv:
    asztali alkalmazás), a 32 bites szín hasznos, és a parancsban elfér.
 3. **Célgépek.** A legkisebb gép (pl. 32 bites ARM 320x240-en) határozza meg a parancslista és a fontok
    méretkeretét.
-4. **Érintés.** Kell-e (mobil, kézi konzol)? Ha igen, a görgetés húzással és a nagyobb érintési felület a 3.
-   fázisba kerül.
+4. **Érintés.** *Eldöntve a 3. fázisban:* most nem. Egér, görgő és billentyű/gamepad van; a görgetés húzással és
+   a nagyobb érintési felület akkor jön, ha egy játék kéri.
 5. **Beépített fontok.** *Eldöntve az 1. fázisban:* két saját rajzolású pixelfont (kicsi és nagy). Simított font
    akkor kell, ha egy játék kéri; addig a `make_font.py --ttf` ad bármilyen fontot.
 
@@ -371,7 +402,7 @@ Minden fázis végén: a négy felhasználó átvive, a tesztek zöldek, és az 
 | **0. Parancslista** ✔ | A mag parancslistát ír, az R3DSR backend rajzol; a régi API változatlan | A demók és a tesztek képe bájtra egyezik a mostanival |
 | **1. Szöveg** ✔ | UTF-8, fontformátum, változó szélesség, ékezetes beépített fontok, igazítás, tördelés, körvonal | „Beállítások”, „Kilépés”, „Hangerő: 80%” helyesen jelenik meg két méretben |
 | **2. Elrendezés** ✔ | Virtuális felbontás, horgonyok, biztonsági sáv, sor, rács, ID-verem, állapottábla | Egy 640x360-ra tervezett menü 1920x1080-on 3×-os, élesen |
-| **3. Menük gamepaddal** | Új bemenet, ismétlés, térbeli fókusz, képernyő-verem, modális ablak, fülek, választó, lista görgetéssel, leírássor | Egy teljes menü (Fő → Beállítások → fülek → vissza, kilépés megerősítéssel) végigjárható csak gamepaddal |
+| **3. Menük gamepaddal** ✔ | Új bemenet, ismétlés, térbeli fókusz, képernyő-verem, modális ablak, fülek, választó, lista görgetéssel, leírássor | Egy teljes menü (Fő → Beállítások → fülek → vissza, kilépés megerősítéssel) végigjárható csak gamepaddal |
 | **4. Képek és skinek** | `r3_draw_image` az R3DSR-ben, kép widget, ikonos gomb, 9-szeletes keretek, skin a stílusban | A showcase menüje saját skinnel, a beépített kinézet változatlan |
 | **5. HUD és élet** | Sávok, ikon számlálóval, értesítések, gombsúgó, billentyű-átkötés, animációk, eseménylista | A Win32 showcase-ben HUD és hangos menü (A3DSR) |
 | **6. Önállóság** | A mag fordul R3DSR nélkül (egy sima framebuffer-backenddel); döntés a külön repóról | Egy példa, ami R3DSR nélkül rajzol egy menüt |

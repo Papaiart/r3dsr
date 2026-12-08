@@ -468,7 +468,7 @@ int main(int argc, char **argv)
     r3_ui_init(&ui, &ctx, 1);
     r3_ui_input none;
     memset(&none, 0, sizeof none);
-    none.mouse_x = none.mouse_y = -1;
+    none.pointer_x = none.pointer_y = -1;
     r3_ui_begin(&ui, &none);
     r3_ui_text(&ui, 6, 6, r3_rgb565(255, 225, 120), "R3DSR software renderer");
     r3_ui_text(&ui, 6, 17, r3_rgb565(170, 180, 200), "%dx%d RGB565, %.1f ms", WIDTH, HEIGHT, ms);
@@ -523,7 +523,7 @@ int main(int argc, char **argv)
         render(&s, &ctx, 1);
         r3_fill_rect(&ctx, 0, 0, WIDTH, HEIGHT, 0, 110);
         r3_ui_input in = none;
-        in.down = pad[f] == 1;
+        in.pressed = pad[f] == 1 ? R3_UI_NAV_DOWN : 0;
         r3_ui_begin(&ui, &in);
         r3_ui_panel_begin(&ui, "Paused", WIDTH / 2 - 90, 50, 180, 0);
         r3_ui_button(&ui, "Resume");
