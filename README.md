@@ -34,7 +34,8 @@ are compiled and run, and figures the engine drew itself.
 - Edge anti-aliasing for a few percent of the frame: silhouettes and creases blended by the exact coverage of each
   edge pixel, while textures stay sharp
 - An immediate-mode UI: panels, buttons, checkboxes, sliders, progress bars and HUD text, in UTF-8 with two
-  built-in fonts that have the accents, driven by mouse or by keyboard and gamepad
+  built-in fonts that have the accents, driven by mouse or by keyboard and gamepad; laid out in rows and grids,
+  in a design resolution drawn sharp at a whole multiple of it, with HUD anchors inside a TV safe area
 - Optional loaders: **Wavefront OBJ + MTL**, **Quake `.map`** (Quake, Quake 2/3, Valve 220) and **IQM** with
   skeletal animation; endian- and alignment-safe, and fuzzed
 
@@ -407,6 +408,24 @@ Latin-1, Latin Extended-A, typographic quotes and dashes and the euro, so "Beál
 as written. `r3_ui_print` sets text with a font, size, alignment, word wrapping and a shadow or outline;
 `tools/make_font.py --ttf` turns a TrueType font into another font header.
 
+A menu designed for one resolution is drawn at others with `r3_ui_virtual`: positions and sizes are then pixels
+of the design, put on the screen at the largest whole multiple that fits and centred, so a 640 x 360 menu is 3x
+on 1920 x 1080, every pixel sharp. `r3_ui_anchor` places HUD text at the corners and edges of the screen less a
+safe margin (5%, for TVs); `r3_ui_row` and `r3_ui_grid` set widgets side by side; `r3_ui_push_id` tells a list
+of same-labelled buttons apart.
+
+```c
+r3_ui_virtual(&ui, 640, 360);                   /* once: the design resolution */
+r3_ui_panel_begin(&ui, "Pályák", 220, 60, 200, 0);
+r3_ui_grid(&ui, 4, 0, 30);                      /* four to a line, 30 pixels high */
+for (int i = 0; i < 12; i++) {
+    r3_ui_push_id(&ui, i);
+    if (r3_ui_button(&ui, unlocked[i] ? names[i] : "Zárva")) start_level(i);
+    r3_ui_pop_id(&ui);
+}
+r3_ui_panel_end(&ui);
+```
+
 ## Loading models
 
 Every loader reads a memory buffer, reports failures in `r3_load_params.error` and returns geometry in engine
@@ -464,13 +483,14 @@ faster step by step, the Win32 demo by resolution, and the eleven ideas tried, k
 
 ## Tests
 
-`ctest` runs nine programs: the loaders against real exporter files plus fuzzing, blending and particles,
+`ctest` runs twelve programs: the loaders against real exporter files plus fuzzing, blending and particles,
 normal mapping against plain Lambert, mipmap building and which level each surface reads, bilinear filtering
 where a texture is magnified and nowhere else, fog in every blend mode
 and across a slanted wall, the pixels of lines and wireframes with their clipping and depth tests, edge
 anti-aliasing against the coverage worked out by hand, the far plane
 and thousands of meshes under random matrices drawn with and without their bounds, a full scene
-drawn in bands against the same scene drawn whole, and every UI widget by mouse and by keys. Their expected values are worked
+drawn in bands against the same scene drawn whole, every UI widget by mouse and by keys, the fonts and text setting,
+and a 640 x 360 menu drawn at 1920 x 1080 against the same menu at 1x. Their expected values are worked
 out by hand, not recorded from the renderer, and each test was checked by breaking the code it guards. To check
 the IQM conventions against the IQM project's own sample, download `mrfixit.iqm` from the
 [IQM repository](https://github.com/lsalzman/iqm/tree/master/demo) and configure with

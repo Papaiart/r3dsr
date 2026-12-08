@@ -27,6 +27,11 @@
  * Latin-1, Latin Extended-A, the typographic quotes and dashes, the bullet, the ellipsis and the euro, so
  * "Beállítások" and "Hangerő" come out as written; tools/make_font.py turns a TrueType font into another.
  *
+ * Layout: by default positions are buffer pixels. r3_ui_virtual(&ui, 640, 360) makes the UI think in a design
+ * resolution instead, put on the buffer at the largest whole multiple that fits (1920 x 1080: 3x), centred: every
+ * position and size given to the UI is then a design pixel. r3_ui_anchor places a box at one of nine points of the
+ * safe area (the screen less a margin, 5% by default, for TVs); r3_ui_row and r3_ui_grid set widgets side by side.
+ *
  * Drawing at once or recording: by default every widget draws into the context as it is called. Given a command
  * list (r3_ui_record), the widgets write drawing commands into it instead, and r3_ui_render draws them - the same
  * pixels, but whenever and as often as you like: after the 3D scene, or once per band on several threads.
@@ -73,6 +78,9 @@ typedef struct {
     int up, down, left, right, activate, back;
 } r3_ui_input;
 
+typedef enum { R3_UI_LEFT, R3_UI_CENTER, R3_UI_RIGHT } r3_ui_align;
+typedef enum { R3_UI_PLAIN, R3_UI_SHADOW, R3_UI_OUTLINE } r3_ui_edge;
+
 typedef struct {
     uint16_t text, text_dim, title_text, text_shadow;
     uint16_t panel, title, border;
@@ -80,22 +88,21 @@ typedef struct {
     uint8_t panel_alpha; /* 255 = solid panels */
     int padding, spacing; /* in font pixels: multiplied by the scale */
     const r3_ui_font *font, *title_font; /* widgets and free text; panel titles. NULL: r3_ui_font_small */
+    r3_ui_align label_align; /* of r3_ui_label in its line or cell */
 } r3_ui_style;
-
-typedef enum { R3_UI_LEFT, R3_UI_CENTER, R3_UI_RIGHT } r3_ui_align;
-typedef enum { R3_UI_PLAIN, R3_UI_SHADOW, R3_UI_OUTLINE } r3_ui_edge;
 
 /* How r3_ui_print sets text. All zeros is a valid start: the style's font at the UI's scale, black, left
    aligned, no wrapping, no edge. */
 typedef struct {
     const r3_ui_font *font; /* NULL: style.font */
-    int scale;              /* font pixel size; 0: the UI's */
+    int scale;              /* font pixel size in UI pixels; 0: the UI's */
     uint16_t color;
     uint16_t edge_color;
     r3_ui_edge edge;        /* SHADOW: one font pixel down and right. OUTLINE: one font pixel all round */
     r3_ui_align align;      /* of every line: within `width`, or around x when width is 0 (CENTER: x is the
                                middle, RIGHT: x is the right edge) */
-    int width;              /* > 0: lines break between words to fit (inside a word only if it alone is wider) */
+    int width;              /* in UI pixels; > 0: lines break between words to fit (inside a word only if it
+                               alone is wider) */
 } r3_ui_text_style;
 
 /* One drawing command of a recorded frame. */
@@ -113,24 +120,58 @@ typedef struct {
     const r3_ui_font *font; /* GLYPHS */
 } r3_ui_command;
 
-#define R3_UI_MAX_PANELS 16 /* panels whose height is remembered; past that, panels of height 0 may lose theirs */
+/* What the UI remembers of a widget or panel from one frame to the next, kept by ID in a small table (r3_ui_slots).
+   A slot not used in the last frame may be given to another ID. */
+typedef struct {
+    uint32_t id;        /* 0: never used */
+    uint32_t frame;     /* the frame it was last used in */
+    int32_t size[2];    /* what was measured: a panel's width and height, in buffer pixels */
+    float value[4];     /* for animations and scrolling (later phases) */
+} r3_ui_slot;
+
+/* The nine points of r3_ui_anchor: the row is anchor / 3, the column anchor % 3. */
+typedef enum {
+    R3_UI_TOP_LEFT, R3_UI_TOP_CENTER, R3_UI_TOP_RIGHT,
+    R3_UI_MIDDLE_LEFT, R3_UI_MIDDLE_CENTER, R3_UI_MIDDLE_RIGHT,
+    R3_UI_BOTTOM_LEFT, R3_UI_BOTTOM_CENTER, R3_UI_BOTTOM_RIGHT
+} r3_ui_anchor_point;
+
 #define R3_UI_FORMAT_BYTES 1024 /* the longest formatted text, the terminating zero included */
+#define R3_UI_BUILT_IN_SLOTS 16 /* the slot table used until r3_ui_slots gives another */
+#define R3_UI_MAX_COLUMNS 16    /* cells of a row or grid line; more are cut to this */
+#define R3_UI_ID_DEPTH 16       /* r3_ui_push_id levels that count; deeper ones are kept apart no more */
 
 typedef struct {
     r3_context *ctx;
     r3_ui_style style;
-    int scale; /* font pixel size: 1 = the font as drawn, 2 = every pixel 2 x 2, ... (at most 255) */
+    int scale; /* font pixel size: 1 = the font as drawn, 2 = every pixel 2 x 2, ... (scale x unit at most 255) */
     r3_ui_input input;
     int mouse_was_down, mouse_pressed, mouse_released;
     uint32_t held;         /* the widget the mouse went down on, until it comes up */
     int focus;             /* keyboard / pad focus: the widget's place in the frame's order, -1 = none */
     int focus_count, last_focus_count;
     int navigating;        /* the focus frame is drawn once keys or the pad were used */
-    /* the panel being filled */
+    /* the view, worked out from the buffer's size by r3_ui_virtual and r3_ui_begin */
+    int virtual_width, virtual_height; /* 0: positions are buffer pixels */
+    int unit;              /* buffer pixels to a UI pixel: 1, or the whole multiple of the virtual resolution */
+    int origin_x, origin_y; /* where the UI's (0, 0) is in the buffer */
+    int safe_percent;      /* the margin left free on every side of the screen for r3_ui_anchor; 5 by default */
+    /* the panel being filled, and how its widgets are laid out */
     int in_panel;
     uint32_t panel_id;
-    int panel_x, panel_y, panel_width, cursor_y;
-    struct { uint32_t id; int height; } panel_heights[R3_UI_MAX_PANELS];
+    int panel_x, panel_y, panel_width, cursor_y, panel_slot;
+    int columns, column, repeat, cell_height, line_height; /* columns 0: one widget a line */
+    int cell_x[R3_UI_MAX_COLUMNS], cell_width[R3_UI_MAX_COLUMNS];
+    /* IDs: the r3_ui_push_id stack and an r3_ui_next_id waiting for its widget */
+    uint32_t id_stack[R3_UI_ID_DEPTH];
+    int id_depth;
+    uint32_t next_key;
+    /* the slot table: the caller's (r3_ui_slots), or the one built in */
+    r3_ui_slot *slots;
+    int slot_count;
+    r3_ui_slot built_in_slots[R3_UI_BUILT_IN_SLOTS];
+    uint32_t frame;
+    int dropped_slots;     /* this frame's IDs that found the table full: a panel of height 0 draws no background */
     /* recording (r3_ui_record): the frame's commands, from r3_ui_begin on; NULL commands = draw at once */
     r3_ui_command *commands;
     int command_count, command_capacity;
@@ -143,6 +184,38 @@ void r3_ui_init(r3_ui *ui, r3_context *ctx, int scale);
 void r3_ui_begin(r3_ui *ui, const r3_ui_input *input);
 void r3_ui_end(r3_ui *ui);
 
+/* ---- layout ---- */
+
+/* From now on positions and sizes are pixels of a width x height design, drawn at the largest whole multiple that
+   fits the buffer (at least 1) and centred; what is left over is a border the UI does not touch. The fonts grow
+   with it. 0, 0: buffer pixels again. Mouse positions stay buffer pixels. */
+void r3_ui_virtual(r3_ui *ui, int width, int height);
+/* The safe area, in UI pixels: the whole buffer less safe_percent on every side (not only the virtual screen, so
+   that a HUD sits in the corners of a wide screen too). */
+void r3_ui_safe_area(const r3_ui *ui, int *x, int *y, int *width, int *height);
+/* The top left corner for a width x height box at a point of the safe area, moved by dx, dy. */
+void r3_ui_anchor(const r3_ui *ui, r3_ui_anchor_point point, int width, int height, int dx, int dy, int *x, int *y);
+
+/* The next `columns` widgets of the panel side by side, in cells of the panel's width less the spacing between
+   them. widths[i] > 0: UI pixels; < 0: a share of what the fixed cells leave (-1, -2: one part, two parts);
+   widths NULL: all equal. Then one widget a line again. */
+void r3_ui_row(r3_ui *ui, int columns, const int *widths);
+/* Widgets in a grid until r3_ui_column or the panel's end: `columns` to a line, cells cell_width x cell_height
+   (0: equal shares of the panel's width; the height of a widget row). */
+void r3_ui_grid(r3_ui *ui, int columns, int cell_width, int cell_height);
+void r3_ui_column(r3_ui *ui); /* back to one widget a line */
+
+/* ---- IDs and remembered state ---- */
+
+/* Widgets are known by their label within their panel. Inside push_id / pop_id they are also known by the values
+   pushed, so a list of fifty "Drop" buttons needs no "##" suffixes. r3_ui_begin empties the stack. */
+void r3_ui_push_id(r3_ui *ui, int value);
+void r3_ui_pop_id(r3_ui *ui);
+/* The next widget is known by `key`, not by its label: a translated label may then change freely. */
+void r3_ui_next_id(r3_ui *ui, const char *key);
+/* The slot table, count slots (cleared here): one per panel, with room to spare. NULL: the 16 built in. */
+void r3_ui_slots(r3_ui *ui, r3_ui_slot *slots, int count);
+
 /* Records from now on into commands (capacity of them) and text (text_capacity bytes, the characters of the
    GLYPHS commands); every r3_ui_begin starts the list again. Commands that do not fit are left out and counted in
    dropped_commands. commands NULL: draw at once again. A menu takes a few hundred commands and a few KB of text. */
@@ -151,11 +224,13 @@ void r3_ui_record(r3_ui *ui, r3_ui_command *commands, int capacity, char *text, 
    between threads. The pixels are those the widgets would have drawn at once. */
 void r3_ui_render(r3_context *ctx, const r3_ui *ui);
 
-/* height 0 fits the panel to what was in it last frame (so the very first frame draws no background). */
+/* In UI pixels. height 0 fits the panel to what was in it last frame (so the very first frame draws no background;
+   the height is kept in the slot table). */
 void r3_ui_panel_begin(r3_ui *ui, const char *title, int x, int y, int width, int height);
 void r3_ui_panel_end(r3_ui *ui);
 
-/* Widgets go into the open panel, one under the other. */
+/* Widgets go into the open panel, one under the other, or as r3_ui_row and r3_ui_grid set them. In a cell a
+   widget is as high as the cell, bars and lines keep their thickness in its middle, and text is centred upright. */
 void r3_ui_label(r3_ui *ui, const char *format, ...);
 int r3_ui_button(r3_ui *ui, const char *label);                    /* 1 when pressed */
 int r3_ui_checkbox(r3_ui *ui, const char *label, int *value);      /* 1 when changed */
@@ -163,13 +238,13 @@ int r3_ui_slider(r3_ui *ui, const char *label, float *value, float min, float ma
 void r3_ui_progress(r3_ui *ui, float fraction);
 void r3_ui_separator(r3_ui *ui);
 
-/* Free text anywhere (HUD), x and y its top left corner, with a one-pixel shadow when style.text_shadow differs
+/* Free text anywhere (HUD), x and y its top left corner in UI pixels, with a one-pixel shadow when style.text_shadow differs
    from the colour. "\n" starts a new line; the formatted text is cut at R3_UI_FORMAT_BYTES - 1 bytes. */
 void r3_ui_text(r3_ui *ui, int x, int y, uint16_t color, const char *format, ...);
 /* Free text set as `style` says: font, size, alignment, wrapping, shadow or outline. */
 void r3_ui_print(r3_ui *ui, int x, int y, const r3_ui_text_style *style, const char *format, ...);
 
-/* The size r3_ui_print gives text (the edge not counted): the widest line, to the right edge of its last ink,
+/* The size r3_ui_print gives text, in UI pixels (the edge not counted): the widest line, to the right edge of its last ink,
    and the lines times the line height. */
 void r3_ui_text_size(const r3_ui *ui, const r3_ui_text_style *style, const char *text, int *width, int *height);
 int r3_ui_text_width(const r3_ui *ui, const char *text); /* in style.font, of the whole string, "##" included */

@@ -8,8 +8,8 @@ az R3DSR) rajzol ki. Erre épülnek sorban: UTF-8 és cserélhető fontok, elren
 képernyőkkel, képek és skinek, végül HUD-elemek és animációk. Minden fázis után a meglévő demók működnek, és a
 tesztek zöldek. Külön repóba akkor költözik, amikor már R3DSR nélkül is fordul és az API stabil (6. fázis).
 
-**Állapot:** a 0. fázis (parancslista) és az 1. fázis (szöveg) kész, a többi terv. A 12. fejezet nyitott
-kérdéseit az adott fázis előtt kell eldönteni.
+**Állapot:** a 0. fázis (parancslista), az 1. fázis (szöveg) és a 2. fázis (elrendezés) kész, a többi terv.
+A 12. fejezet nyitott kérdéseit az adott fázis előtt kell eldönteni.
 
 ## 1. Cél és hatókör
 
@@ -231,16 +231,39 @@ void r3_draw_image(r3_context *ctx, const r3_texture *texture, int sx, int sy, i
 
 ## 7. Elrendezés
 
-- **Virtuális felbontás:** a UI egy tervezési felbontásban gondolkodik (pl. 640x360), és egész számú skálával
-  kerül a képre. Egy 1920x1080-as képen ez 3×. Ha a kép nem osztható, a maradék szegély lesz.
-- **Horgonyok a HUD-hoz:** kilenc pont (bal felső, felső közép, …, jobb alsó) és egy eltolás. Ezekhez képest
-  van egy **biztonsági sáv** (alapból 5%), hogy TV-n se lógjon le semmi.
-- **Sorok és oszlopok:** `r3_ui_row(ui, n, widths)` – n widget egymás mellett, a szélesség pixelben vagy
-  arányban (negatív = a maradék része). `r3_ui_grid(ui, columns, cell_w, cell_h)` rácshoz (pályaválasztó,
-  tárgylista).
-- **Igazítás** a cellán belül, és **térköz** a stílusból.
-- **Automatikus méret:** a panel magassága a mostanihoz hasonlóan az előző frame-ből jön, de az ID szerinti tábla
-  méretét a hívó adja meg (8.3), és a betelése mérhető.
+A 2. fázisban elkészült forma (`r3dsr_ui.h`):
+
+```c
+void r3_ui_virtual(r3_ui *ui, int width, int height);          /* tervezési felbontás; 0, 0: bufferpixel */
+void r3_ui_safe_area(const r3_ui *ui, int *x, int *y, int *width, int *height);
+void r3_ui_anchor(const r3_ui *ui, r3_ui_anchor_point point, int width, int height, int dx, int dy, int *x, int *y);
+void r3_ui_row(r3_ui *ui, int columns, const int *widths);
+void r3_ui_grid(r3_ui *ui, int columns, int cell_width, int cell_height);
+void r3_ui_column(r3_ui *ui);
+```
+
+- **Virtuális felbontás:** az `r3_ui_virtual(ui, 640, 360)` után minden pozíció és méret a terv pixele (UI-pixel).
+  A terv a legnagyobb egész szorzóval kerül a képre (`ui.unit`, legalább 1), középre (`ui.origin_x/y`); a maradék
+  szegély, amihez a UI nem nyúl. A fontok is a szorzóval nőnek (`scale × unit`, legfeljebb 255). A mérő
+  függvények UI-pixelt adnak, az egér bufferpixel marad.
+- **Élesség:** minden felezés (középre igazítás, gomb- és cellaszöveg, csúszka- és folyamatjelző-kitöltés)
+  egész UI-pixelre kerekít, ezért a 3×-os kép pontosan az 1×-es, minden pixel 3×3-ban. Kivétel a félig átlátszó
+  felület (panelháttér, csúszka kitöltése): ennek ditherezése bufferpixelenként megy, így finomabb.
+- **Biztonsági sáv és horgonyok:** a sáv a teljes buffer (nem a virtuális kép) mínusz `ui.safe_percent` (alapból
+  5%) minden oldalon, UI-pixelben, így széles képen is a sarkokba kerül a HUD. Kilenc horgonypont
+  (`R3_UI_TOP_LEFT` … `R3_UI_BOTTOM_RIGHT`) és egy eltolás.
+- **Sor és rács:** a sor a következő n widgetet teszi egymás mellé (szélesség pixelben, vagy negatív = a maradék
+  része, `NULL` = egyenlő), utána visszaáll egy widget/sorra. A rács az `r3_ui_column`-ig vagy a panel végéig
+  tart; a cellaméret 0 = egyenlő szélesség, ill. widgetsor-magasság. Legfeljebb `R3_UI_MAX_COLUMNS` (16) cella
+  egy sorban.
+- **Cellában** a widget olyan magas, mint a cella: a szöveg függőlegesen középen, a sáv és a vonal megtartja a
+  vastagságát, a címkét a `style.label_align` igazítja. A térköz a `style.spacing`.
+- **Automatikus méret:** a panel magassága az előző frame-ből jön, az ID szerinti állapottáblából (8.3).
+- **Túlcsordulás ellen** a panelek, cellák és a kurzor ±2^28 bufferpixelen belül maradnak.
+
+**Elfogadási teszt** (`tests/test_layout.c`): ugyanaz a 640x360-ra tervezett menü 640x360-on és 1920x1080-on
+rajzolva: a parancsok pontosan 3× akkorák, a pixelek a csúszka kitöltését kivéve 3×3-as ismétlések. 2000x1100-on
+a menü 40, 10-nél kezdődik, a szegély érintetlen.
 
 ## 8. Navigáció és bemenet (a játékok szíve)
 
@@ -273,6 +296,11 @@ typedef struct {
   kiemelve; ha irányt nyomnak, a keret visszajön. Ez a mostani `navigating` továbbvitele.
 
 ### 8.3 Azonosítók és tárolt állapot
+
+*A 2. fázisban elkészült:* `r3_ui_push_id(ui, int)` / `r3_ui_pop_id`, `r3_ui_next_id(ui, key)` (a fordításhoz:
+a következő widget ID-je a kulcs, nem a címke), és az állapottábla (`r3_ui_slot`, `r3_ui_slots`): nyílt címzés
+`id % count`-tól; a sosem használt hely zárja a keresést, az előző frame-ben nem használt hely új ID-é lehet. A
+beépített tábla 16 hely; most a panelmagasság használja. Az eredeti terv:
 
 - **ID-verem:** `r3_ui_push_id(ui, i)` / `r3_ui_pop_id(ui)` listákhoz, így 50 „Eldob” gomb is megkülönböztethető.
 - **Fordítás és ID szétválasztása:** egy lefordított címke változik, az ID-nek nem szabad. A `##` megmarad, és
@@ -342,7 +370,7 @@ Minden fázis végén: a négy felhasználó átvive, a tesztek zöldek, és az 
 |---|---|---|
 | **0. Parancslista** ✔ | A mag parancslistát ír, az R3DSR backend rajzol; a régi API változatlan | A demók és a tesztek képe bájtra egyezik a mostanival |
 | **1. Szöveg** ✔ | UTF-8, fontformátum, változó szélesség, ékezetes beépített fontok, igazítás, tördelés, körvonal | „Beállítások”, „Kilépés”, „Hangerő: 80%” helyesen jelenik meg két méretben |
-| **2. Elrendezés** | Virtuális felbontás, horgonyok, biztonsági sáv, sor, rács, ID-verem, állapottábla | Egy 640x360-ra tervezett menü 1920x1080-on 3×-os, élesen |
+| **2. Elrendezés** ✔ | Virtuális felbontás, horgonyok, biztonsági sáv, sor, rács, ID-verem, állapottábla | Egy 640x360-ra tervezett menü 1920x1080-on 3×-os, élesen |
 | **3. Menük gamepaddal** | Új bemenet, ismétlés, térbeli fókusz, képernyő-verem, modális ablak, fülek, választó, lista görgetéssel, leírássor | Egy teljes menü (Fő → Beállítások → fülek → vissza, kilépés megerősítéssel) végigjárható csak gamepaddal |
 | **4. Képek és skinek** | `r3_draw_image` az R3DSR-ben, kép widget, ikonos gomb, 9-szeletes keretek, skin a stílusban | A showcase menüje saját skinnel, a beépített kinézet változatlan |
 | **5. HUD és élet** | Sávok, ikon számlálóval, értesítések, gombsúgó, billentyű-átkötés, animációk, eseménylista | A Win32 showcase-ben HUD és hangos menü (A3DSR) |
