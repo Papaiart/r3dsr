@@ -4,12 +4,11 @@
  */
 /*
  * Tests for the immediate-mode UI: glyph pixels, clipping, mouse and keyboard / pad behaviour of every widget,
- * and a screenshot (ui_menu.bmp, ui_font.bmp) to read.
+ * recording, and a screenshot (ui_menu.bmp) to read. Text itself (UTF-8, fonts, wrapping) is in test_text.c.
  *
  *   test_ui <output folder>
  */
 #include "r3dsr.h"
-#include "r3dsr_font.h"
 #include "r3dsr_ui.h"
 #include "test_util.h"
 
@@ -44,19 +43,43 @@ static r3_ui_input key(int which) /* 0 up, 1 down, 2 left, 3 right, 4 activate *
     return in;
 }
 
+static const r3_ui_glyph *find_glyph(const r3_ui_font *font, uint32_t c)
+{
+    for (int i = 0; i < font->glyph_count; i++)
+        if (font->glyphs[i].codepoint == c) return &font->glyphs[i];
+    return NULL;
+}
+
+static int glyph_bit(const r3_ui_font *font, const r3_ui_glyph *g, int x, int y)
+{
+    if (x < 0 || y < 0 || x >= g->width || y >= g->height) return 0;
+    return (font->bitmap[g->bitmap + (size_t)y * ((g->width + 7) / 8) + (size_t)(x >> 3)] & (0x80 >> (x & 7))) != 0;
+}
+
+/* the width of ASCII text in a font: the pen's travel to the right edge of the last ink */
+static int ascii_width(const r3_ui_font *font, int k, const char *text)
+{
+    int pen = 0, right = 0;
+    for (; *text; text++) {
+        const r3_ui_glyph *g = find_glyph(font, (uint8_t)*text);
+        if (g->width && pen + (g->x + g->width) * k > right) right = pen + (g->x + g->width) * k;
+        pen += g->advance * k;
+    }
+    return right;
+}
+
 static void test_glyphs(void)
 {
+    const r3_ui_font *font = &r3_ui_font_small;
+    const r3_ui_glyph *a = find_glyph(font, 'A');
     reset_buffer();
     r3_ui_init(&ui, &ctx, 1);
     ui.style.text_shadow = 0xFFFF; /* same as the colour below: no shadow */
     r3_ui_text(&ui, 10, 20, 0xFFFF, "A");
-    const uint8_t *rows = r3_font_rows['A' - R3_FONT_FIRST];
     int exact = 1;
-    for (int y = -1; y < R3_FONT_HEIGHT + 2; y++)
-        for (int x = -1; x < 7; x++) {
-            int ink = y >= 0 && y < R3_FONT_HEIGHT && x >= 0 && x < 5 && (rows[y] & (0x10 >> x));
-            exact &= (color[(20 + y) * W + 10 + x] == 0xFFFF) == (ink != 0);
-        }
+    for (int y = -1; y < font->line_height + 1; y++)
+        for (int x = -1; x < a->advance + 1; x++)
+            exact &= (color[(20 + y) * W + 10 + x] == 0xFFFF) == glyph_bit(font, a, x - a->x, y - a->y);
     CHECK(exact, "'A' drawn exactly as the font says, nothing around it");
 
     reset_buffer();
@@ -64,21 +87,16 @@ static void test_glyphs(void)
     ui.style.text_shadow = 0xFFFF;
     r3_ui_text(&ui, 0, 0, 0xFFFF, "A");
     int scaled = 1;
-    for (int y = 0; y < R3_FONT_HEIGHT * 3; y++)
-        for (int x = 0; x < 15; x++) scaled &= (color[y * W + x] == 0xFFFF) == ((rows[y / 3] & (0x10 >> (x / 3))) != 0);
+    for (int y = 0; y < font->line_height * 3; y++)
+        for (int x = 0; x < a->advance * 3; x++)
+            scaled &= (color[y * W + x] == 0xFFFF) == glyph_bit(font, a, x / 3 - a->x, y / 3 - a->y);
     CHECK(scaled, "scale 3: every font pixel is a 3x3 block");
 
-    CHECK(r3_ui_text_width(&ui, "Hello") == (5 * 6 - 1) * 3, "text width (%d)", r3_ui_text_width(&ui, "Hello"));
+    CHECK(r3_ui_text_width(&ui, "Hello") == ascii_width(font, 3, "Hello"), "text width (%d)", r3_ui_text_width(&ui, "Hello"));
+    CHECK(r3_ui_line_height(&ui) == font->line_height * 3, "line height (%d)", r3_ui_line_height(&ui));
     /* r3_ui_text draws "##" like any text, so its width counts it; only widget labels hide the suffix */
-    CHECK(r3_ui_text_width(&ui, "Play##level2") == (12 * 6 - 1) * 3, "the width of free text counts \"##\" and what follows (%d)",
-          r3_ui_text_width(&ui, "Play##level2"));
-    int missing = 1;
-    for (int c = R3_FONT_FIRST + 1; c <= R3_FONT_LAST; c++) {
-        int ink = 0;
-        for (int r = 0; r < R3_FONT_HEIGHT; r++) ink |= r3_font_rows[c - R3_FONT_FIRST][r];
-        if (!ink) missing = 0;
-    }
-    CHECK(missing, "every printable character has ink");
+    CHECK(r3_ui_text_width(&ui, "Play##level2") == ascii_width(font, 3, "Play##level2"),
+          "the width of free text counts \"##\" and what follows (%d)", r3_ui_text_width(&ui, "Play##level2"));
 }
 
 static void test_clipping(void)
@@ -124,10 +142,10 @@ static menu_result run_menu(r3_ui_input in)
     return r;
 }
 
-/* Rows (scale 1): a cell is 9 high plus 2 padding above and below = 13; the title row, 4 of spacing, then each
-   widget 13 high with 2 between, from y = 20 + 13 + 4 = 37. x runs from 22 to 177. ROWn is a row's middle. */
-enum { TOP = 37, ROW_STEP = 15, ROW0 = TOP + 6, ROW1 = TOP + ROW_STEP + 6, ROW2 = TOP + 2 * ROW_STEP + 6,
-       ROW3 = TOP + 3 * ROW_STEP + 6, LEFT = 22, RIGHT = 177 };
+/* Rows (scale 1): a line is 11 high plus 2 padding above and below = 15; the title row, 4 of spacing, then each
+   widget 15 high with 2 between, from y = 20 + 15 + 4 = 39. x runs from 22 to 177. ROWn is a row's middle. */
+enum { ROW_H = 15, TOP = 20 + ROW_H + 4, ROW_STEP = ROW_H + 2, ROW0 = TOP + ROW_H / 2, ROW1 = ROW0 + ROW_STEP,
+       ROW2 = ROW1 + ROW_STEP, ROW3 = ROW2 + ROW_STEP, LEFT = 22, RIGHT = 177 };
 
 static void test_mouse(void)
 {
@@ -193,7 +211,7 @@ static void test_keys(void)
     CHECK(close_to(r.volume, 5.0f, 1e-4f), "up from the first wraps to the last (%g)", r.volume);
     /* the focus frame shows while navigating with keys */
     int frame = 0;
-    for (int x = 18; x < 182; x++) frame |= color[(ROW3 - 7) * W + x] == ui.style.focus;
+    for (int x = 18; x < 182; x++) frame |= color[(ROW3 - ROW_H / 2 - 1) * W + x] == ui.style.focus;
     CHECK(frame, "the focused widget is framed");
 }
 
@@ -219,10 +237,13 @@ static void test_panel_height(void)
     ui.style.panel_alpha = 255;
     run_menu(mouse(0, 0, 0)); /* first frame: height unknown */
     run_menu(mouse(0, 0, 0));
-    /* the slider's row ends at 82 + 13 = 95; with spacing after it and below it the panel ends at 98 */
-    CHECK(color[97 * W + 100] == ui.style.panel, "panel background under the last widget");
-    CHECK(color[98 * W + 100] == ui.style.border, "border at its measured bottom");
-    CHECK(color[99 * W + 100] == 0x0000, "nothing below the panel");
+    /* the slider's row ends at TOP + 3 * 17 + 15 = 105; with spacing after it and below it the panel ends at 108 */
+    int bottom = TOP + 3 * ROW_STEP + ROW_H + 2 + 2 - 1;
+    CHECK(bottom == 108, "the arithmetic above (%d)", bottom);
+    CHECK(color[(bottom - 1) * W + 100] == ui.style.panel, "panel background under the last widget");
+    CHECK(color[bottom * W + 100] == ui.style.border, "border at its measured bottom");
+    CHECK(color[(bottom + 1) * W + 100] == 0x0000, "nothing below the panel");
+    CHECK(r3_ui_line_height(&ui) + 4 == ROW_H, "rows as the font says");
 }
 
 /* ---- screenshots ---- */
@@ -327,27 +348,6 @@ static void test_screenshots(const char *out)
     static uint8_t rgb[W * H * 3];
     char path[512];
 
-    /* every glyph at scale 2 */
-    reset_buffer();
-    r3_clear(&ctx, r3_rgb565(24, 28, 40));
-    r3_ui_init(&ui, &ctx, 2);
-    char line[33];
-    for (int row = 0; row < 3; row++) {
-        int n = 0;
-        for (int c = R3_FONT_FIRST + row * 32; c <= R3_FONT_LAST && n < 32; c++) line[n++] = (char)c;
-        line[n] = '\0';
-        r3_ui_text(&ui, 4, 8 + row * 20, ui.style.text, "%s", line);
-    }
-    r3_ui_text(&ui, 4, 80, r3_rgb565(255, 220, 120), "The quick brown fox jumps");
-    r3_ui_text(&ui, 4, 100, r3_rgb565(140, 220, 255), "over the lazy dog. 0123456789");
-    ui.scale = 1;
-    r3_ui_text(&ui, 4, 130, ui.style.text, "Scale 1: Sphinx of black quartz, judge my vow! {[(<>)]} #$%%&*+-=/\\|~^_`@");
-    ui.scale = 3;
-    r3_ui_text(&ui, 4, 150, r3_rgb565(255, 255, 255), "Scale 3: R3DSR");
-    for (int i = 0; i < W * H; i++) rgb_from_565(color[i], rgb + i * 3);
-    snprintf(path, sizeof path, "%s/ui_font.bmp", out);
-    save_bmp(path, rgb, W, H);
-
     /* a menu over a 3D-looking background, focus on the slider, HUD text */
     r3_ui_init(&ui, &ctx, 1);
     shadows_value = 1;
@@ -369,7 +369,7 @@ static void test_screenshots(const char *out)
         r3_ui_button(&ui, "Quit");
         r3_ui_panel_end(&ui);
         r3_ui_text(&ui, 220, 6, r3_rgb565(255, 230, 90), "60 fps");
-        r3_ui_text(&ui, 220, 18, r3_rgb565(120, 255, 140), "HP 87/100");
+        r3_ui_text(&ui, 220, 20, r3_rgb565(120, 255, 140), "HP 87/100");
         r3_ui_end(&ui);
     }
     for (int i = 0; i < W * H; i++) rgb_from_565(color[i], rgb + i * 3);

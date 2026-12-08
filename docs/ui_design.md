@@ -8,7 +8,8 @@ az R3DSR) rajzol ki. Erre épülnek sorban: UTF-8 és cserélhető fontok, elren
 képernyőkkel, képek és skinek, végül HUD-elemek és animációk. Minden fázis után a meglévő demók működnek, és a
 tesztek zöldek. Külön repóba akkor költözik, amikor már R3DSR nélkül is fordul és az API stabil (6. fázis).
 
-**Állapot:** terv, kód még nincs. A 12. fejezet nyitott kérdéseit a munka előtt el kell dönteni.
+**Állapot:** a 0. fázis (parancslista) és az 1. fázis (szöveg) kész, a többi terv. A 12. fejezet nyitott
+kérdéseit az adott fázis előtt kell eldönteni.
 
 ## 1. Cél és hatókör
 
@@ -132,44 +133,82 @@ változatlanul zöld. Ezután a változások már lehetnek törők (0.x verzió)
 
 ## 5. Fontok és szöveg
 
+Az 1. fázisban elkészült (`r3dsr_ui.h`, `r3dsr_font.h`, `tools/font_art.py`, `tools/make_font.py`,
+`tests/test_text.c`).
+
 ### 5.1 UTF-8
 
-- Minden szöveg UTF-8. A hibás bájtsorozat egy cserekarakterré (`?`) válik, sosem okoz túlolvasást.
-- A `printf`-es függvények megmaradnak, a 255 bájtos korlát helyett a hívó szövegpufferének mérete a határ.
+- Minden szöveg UTF-8. A hibás bájt U+FFFD lesz, és a dekóder egy bájtot lép. Hibás bájt a magányos
+  folytatóbájt, a túl hosszú forma, a surrogate, az U+10FFFF fölötti érték és a csonka sorozat. A dekóder sosem
+  olvas a megadott hosszon túl. Nyilvános függvény: `r3_ui_utf8_next(text, length, &i)`.
+- A `printf`-es függvények egy 1024 bájtos veremtömbbe formáznak (`R3_UI_FORMAT_BYTES`), a régi 256 helyett.
+  Ha a szöveg nem fér el, a vágás nem vág félbe karaktert. A terv szerint a hívó szövegpuffere lett volna a határ,
+  de azonnali rajzolásnál nincs ilyen puffer, ezért maradt a rögzített méret.
 
 ### 5.2 Fontformátum
 
 ```c
 typedef struct {
     uint32_t codepoint;
-    int16_t x, y;          /* helye a font képén */
-    uint8_t width, height;
-    int8_t offset_x, offset_y; /* a tollhegytől */
-    uint8_t advance;
+    uint32_t bitmap;        /* a sorai kezdete a font bitképében, bájtban */
+    uint8_t width, height;  /* a tinta mérete fontpixelben; szóköznél 0 */
+    int8_t x, y;            /* a tinta bal felső sarka: x a tollhegytől, y a sor tetejétől */
+    uint8_t advance;        /* ennyit lép a toll */
+    uint8_t reserved;
 } r3_ui_glyph;
 
 typedef struct {
-    const r3_ui_glyph *glyphs; int glyph_count; /* kódpont szerint rendezve: bináris keresés */
-    const r3_texture *image;   /* a karakterek képe; az alpha a fedés */
-    uint8_t line_height, baseline;
-    uint32_t fallback;         /* ami nincs meg, ez lesz (pl. '?') */
+    const r3_ui_glyph *glyphs; int glyph_count; /* kódpont szerint rendezve: bináris keresés, ASCII-n közvetlen */
+    const uint8_t *bitmap;     /* 1 bit pixelenként; minden sor új bájton kezdődik */
+    int line_height, baseline;
+    uint32_t fallback;         /* ami nincs meg, és a hibás UTF-8 helyett ez rajzolódik ('?') */
 } r3_ui_font;
 ```
 
-- **Változó szélesség** (`advance`), kerning csak később, ha kell.
-- **Egész számú nagyítás:** pixelfont esetén a 2× és 3× éles marad. Nagy felbontásra eleve nagyobb font kell, nem
-  nagyított kicsi.
-- **Beépített font:** a mostani 5x8-ast kiegészítem Latin-1-gyel és a Latin Extended-A blokkal (ő, ű, č, ł…), és
-  jön mellé egy nagyobb, kb. 8x12-es is címekhez. Mindkettőt a `tools/make_font.py` generálja, mint most.
-- **Saját font:** egy offline eszköz (`tools/make_font.py` bővítése, Pillow-val) BDF vagy TTF fájlból adott
-  méretre raszterizál, és C fejlécet vagy bináris fájlt ír. Futás közben nincs TrueType. A felhasznált font
-  licencét a játéknak kell rendeznie; a beépítettek a saját rajzaink.
+- **Bitkép, nem textúra.** Pixelfontokhoz az 1 bit elég, és nem kell hozzá az `r3_draw_image` (4. fázis).
+  Simított, 8 bites fontot akkor érdemes felvenni, ha egy játéknak kell.
+- **Változó szélesség,** de a számjegyek egyforma szélesek, így egy számláló nem ugrál. Kerning nincs.
+- **Egész számú nagyítás:** az `r3_ui_init` és az `r3_ui_text_style` `scale`-je egy fontpixelt ekkora négyzetté
+  nagyít.
+- **Két beépített font**, saját rajzok a `tools/font_art.py`-ban:
+  - `r3_ui_font_small`: 7 pixeles nagybetűk, 11 pixeles sor; ez az alapértelmezés;
+  - `r3_ui_font_large`: 8 pixeles nagybetűk, 15 pixeles sor; címekhez és nagy felbontáshoz.
+
+  Mindkettőben megvan az ASCII, a Latin-1, a Latin Extended-A, a „ ” ‚ ‘ ’ – — … • € ‹ ›. Az ékezetes
+  betűket a generátor rakja össze az alapbetűből és a jelből, a Unicode-felbontás szerint. Kézzel rajzolt, ami
+  nem bontható (Æ, Ø, Ł, Đ, ß, Œ…), és ahol a jel máshol áll (ď ľ ť aposztrófja, ģ).
+- **A sor a nagybetűk ékezeteit is tartalmazza.** Ezért a kis font sora 9-ről 11 pixelre, a widgetek sora 13-ról
+  15-re nőtt. Ez a 0.x változat egyetlen látható törése; az `r3_ui_line_height`-ből számoló felhasználók
+  maguktól igazodnak.
+- **Saját font:** a `tools/make_font.py --ttf font.ttf --size 16 --name my_font` egy TrueType vagy OpenType fontot
+  egy méretre, simítás nélkül raszterizál (Pillow-val), és fejlécet ír `static const r3_ui_font my_font`-tal.
+  Ami a fontból hiányzik, az kimarad, és a fallback rajzolódik helyette. BDF-et nem olvas. A font licencét a
+  játéknak kell rendeznie.
 
 ### 5.3 Szöveg rajzolása
 
-- Körvonal (1 px, a HUD-hoz) és árnyék, a mostani árnyék mintájára.
-- Igazítás (bal, közép, jobb) és tördelés megadott szélességre, szóhatáron.
-- `r3_ui_text_size` szélességet és magasságot ad, tördeléssel együtt.
+- `r3_ui_print(ui, x, y, &style, format, ...)`, ahol az `r3_ui_text_style` mezői: font, méret, szín, él
+  (`R3_UI_PLAIN`, `_SHADOW`, `_OUTLINE`) és színe, igazítás (`R3_UI_LEFT`, `_CENTER`, `_RIGHT`) és szélesség.
+  A csupa nulla stílus is érvényes.
+- Ha a szélesség 0, az igazítás az x-hez képest történik (középre: x a közép, jobbra: x a jobb szél). Ha a
+  szélesség nagyobb, a sorok szóhatáron törnek. Szón belül csak akkor törnek, ha az az egy szó szélesebb. A
+  törésnél a szóközök elmaradnak.
+- A `
+` új sort kezd. Az `r3_ui_text` a régi formájában megmaradt: balra igazít, a stílus árnyékával.
+- Az `r3_ui_text_size` a szélességet (a legszélesebb sor utolsó tintájáig) és a magasságot (sorok × sormagasság)
+  adja, az él nélkül.
+- Egy `GLYPHS` parancs egy sor. A körvonal a sor 8 eltolt példánya, az árnyék 1. Ezek a szövegpufferben egy
+  másolaton osztoznak, így a körvonal nem kilencszerezi a szöveget.
+- A backend közvetlen pixelírással rajzolja a betűket, nem `r3_fill_rect`-tel, így a szöveg nem lépteti a
+  `blend_phase`-t.
+- **Elfogadási teszt** (`tests/test_text.c`): a „Beállítások”, a „Kilépés” és a „Hangerő: 80%” mindkét fontban,
+  1× és 2× méretben minden karakterével megvan, és a mért méret egyezik a kirajzolttal. A teszt mellett ellenőrzi
+  még:
+  - a dekódert hibás bájtokkal;
+  - mindkét font lefedettségét;
+  - az ékezetek helyét;
+  - a tördelést, az igazítást, a körvonalat és az árnyékot;
+  - hogy 60 véletlen szöveg azonnal rajzolva és rögzítve ugyanazt a képet adja.
 
 ## 6. Képek és skinek
 
@@ -292,8 +331,8 @@ typedef struct {
    méretkeretét.
 4. **Érintés.** Kell-e (mobil, kézi konzol)? Ha igen, a görgetés húzással és a nagyobb érintési felület a 3.
    fázisba kerül.
-5. **Beépített fontok.** Elég a 5x8 és egy 8x12 saját rajzolású, vagy kell egy nagyobb, simított font is? Ha
-   igen, licencmentes forrásból kell raszterizálni.
+5. **Beépített fontok.** *Eldöntve az 1. fázisban:* két saját rajzolású pixelfont (kicsi és nagy). Simított font
+   akkor kell, ha egy játék kéri; addig a `make_font.py --ttf` ad bármilyen fontot.
 
 ## 13. Fázisok
 
@@ -302,7 +341,7 @@ Minden fázis végén: a négy felhasználó átvive, a tesztek zöldek, és az 
 | Fázis | Tartalom | Kész, ha |
 |---|---|---|
 | **0. Parancslista** ✔ | A mag parancslistát ír, az R3DSR backend rajzol; a régi API változatlan | A demók és a tesztek képe bájtra egyezik a mostanival |
-| **1. Szöveg** | UTF-8, fontformátum, változó szélesség, ékezetes beépített fontok, igazítás, tördelés, körvonal | „Beállítások”, „Kilépés”, „Hangerő: 80%” helyesen jelenik meg két méretben |
+| **1. Szöveg** ✔ | UTF-8, fontformátum, változó szélesség, ékezetes beépített fontok, igazítás, tördelés, körvonal | „Beállítások”, „Kilépés”, „Hangerő: 80%” helyesen jelenik meg két méretben |
 | **2. Elrendezés** | Virtuális felbontás, horgonyok, biztonsági sáv, sor, rács, ID-verem, állapottábla | Egy 640x360-ra tervezett menü 1920x1080-on 3×-os, élesen |
 | **3. Menük gamepaddal** | Új bemenet, ismétlés, térbeli fókusz, képernyő-verem, modális ablak, fülek, választó, lista görgetéssel, leírássor | Egy teljes menü (Fő → Beállítások → fülek → vissza, kilépés megerősítéssel) végigjárható csak gamepaddal |
 | **4. Képek és skinek** | `r3_draw_image` az R3DSR-ben, kép widget, ikonos gomb, 9-szeletes keretek, skin a stílusban | A showcase menüje saját skinnel, a beépített kinézet változatlan |

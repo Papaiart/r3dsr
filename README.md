@@ -33,8 +33,8 @@ are compiled and run, and figures the engine drew itself.
   angles, and 2D lines
 - Edge anti-aliasing for a few percent of the frame: silhouettes and creases blended by the exact coverage of each
   edge pixel, while textures stay sharp
-- An immediate-mode UI: panels, buttons, checkboxes, sliders, progress bars and HUD text in a built-in font,
-  driven by mouse or by keyboard and gamepad
+- An immediate-mode UI: panels, buttons, checkboxes, sliders, progress bars and HUD text, in UTF-8 with two
+  built-in fonts that have the accents, driven by mouse or by keyboard and gamepad
 - Optional loaders: **Wavefront OBJ + MTL**, **Quake `.map`** (Quake, Quake 2/3, Valve 220) and **IQM** with
   skeletal animation; endian- and alignment-safe, and fuzzed
 
@@ -66,7 +66,7 @@ target_link_libraries(my_game PRIVATE r3dsr::model) # renderer, UI, particles an
 |---|---|
 | `r3dsr.h`, `r3dsr.c` | The renderer |
 | `r3dsr_particles.h`, `r3dsr_particles.c` | Particle emitters drawn as sprites |
-| `r3dsr_ui.h`, `r3dsr_ui.c`, `r3dsr_font.h` | The UI and its 5x8 font (`tools/make_font.py` holds the glyph art and writes `r3dsr_font.h`) |
+| `r3dsr_ui.h`, `r3dsr_ui.c`, `r3dsr_font.h` | The UI and its two fonts (`tools/font_art.py` holds the glyph art, `tools/make_font.py` writes `r3dsr_font.h` and turns TrueType fonts into headers) |
 | `r3dsr_model.h`, `r3dsr_model.c`, `r3dsr_obj.c`, `r3dsr_map.c`, `r3dsr_iqm.c` | Loaders and skinning (`r3dsr_model_internal.h` is private to them) |
 | `demo.c` | A benchmark: a lightmapped floor, two cubes and their shadows; prints ms per frame |
 | `examples/showcase.c` | The scene in the pictures |
@@ -385,7 +385,7 @@ nothing is allocated.
 
 ```c
 r3_ui ui;
-r3_ui_init(&ui, &ctx, 2);                       /* font scale 2: 12 x 18 pixels per character */
+r3_ui_init(&ui, &ctx, 2);                       /* scale 2: every font pixel 2 x 2 */
 /* each frame, after drawing the scene: */
 r3_ui_begin(&ui, &input);                       /* mouse position and button, up/down/left/right/activate/back */
 r3_ui_panel_begin(&ui, "Options", 20, 20, 200, 0);
@@ -401,6 +401,11 @@ The mouse clicks on release (press and release on the same widget); keys and gam
 down, press with activate and change sliders and checkboxes with left and right. Widgets are known by their
 label: `"Play##2"` shows "Play" but is a different button from `"Play##1"`. Colours, padding and panel
 transparency are in `ui.style`.
+
+Text is UTF-8, in two built-in pixel fonts (a small one, the default, and a large one for titles) with ASCII,
+Latin-1, Latin Extended-A, typographic quotes and dashes and the euro, so "Beállítások" and "Hangerő" come out
+as written. `r3_ui_print` sets text with a font, size, alignment, word wrapping and a shadow or outline;
+`tools/make_font.py --ttf` turns a TrueType font into another font header.
 
 ## Loading models
 

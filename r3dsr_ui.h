@@ -7,8 +7,8 @@
 
 /*
  * Immediate-mode UI for R3DSR: text, panels, buttons, checkboxes, sliders and progress bars, drawn into the
- * context's colour buffer after the 3D scene with the built-in 5x8 font (r3dsr_font.h). Nothing is allocated and
- * nothing is kept per widget: the widgets are called every frame and answer at once.
+ * context's colour buffer after the 3D scene. Nothing is allocated and nothing is kept per widget: the widgets
+ * are called every frame and answer at once.
  *
  *   r3_ui_begin(&ui, &input);
  *   r3_ui_panel_begin(&ui, "Options", 20, 20, 160, 0);
@@ -23,12 +23,48 @@
  * the focused one, left and right change sliders and checkboxes. A widget is known by its label; two widgets
  * with the same text in one panel tell themselves apart with a suffix that is not shown: "Play##level2".
  *
+ * Text is UTF-8. The two built-in fonts (r3_ui_font_small, r3_ui_font_large) are pixel fonts with ASCII,
+ * Latin-1, Latin Extended-A, the typographic quotes and dashes, the bullet, the ellipsis and the euro, so
+ * "Beállítások" and "Hangerő" come out as written; tools/make_font.py turns a TrueType font into another.
+ *
  * Drawing at once or recording: by default every widget draws into the context as it is called. Given a command
  * list (r3_ui_record), the widgets write drawing commands into it instead, and r3_ui_render draws them - the same
  * pixels, but whenever and as often as you like: after the 3D scene, or once per band on several threads.
  */
 
 #include "r3dsr.h"
+
+/* ---- fonts ---- */
+
+typedef struct {
+    uint32_t codepoint;
+    uint32_t bitmap;        /* where its rows begin in the font's bitmap, in bytes */
+    uint8_t width, height;  /* of its ink, in font pixels; 0 for a space */
+    int8_t x, y;            /* the ink's top left corner: x from the pen, y from the top of the line */
+    uint8_t advance;        /* how far the pen moves on */
+    uint8_t reserved;
+} r3_ui_glyph;
+
+typedef struct {
+    const r3_ui_glyph *glyphs; /* sorted by codepoint */
+    int glyph_count;
+    const uint8_t *bitmap;     /* 1 bit a pixel, the leftmost the most significant; every row starts a new byte */
+    int line_height;           /* from the top of one line to the top of the next */
+    int baseline;              /* from the top of the line to the baseline */
+    uint32_t fallback;         /* drawn for characters the font lacks and for broken UTF-8 */
+} r3_ui_font;
+
+/* Pixel fonts drawn for R3DSR. Small: capitals 7 pixels high, lines of 11 (the default). Large, for titles and
+   for high resolutions: capitals 8 pixels high, lines of 15. Both are proportional, with equally wide digits. */
+extern const r3_ui_font r3_ui_font_small;
+extern const r3_ui_font r3_ui_font_large;
+
+/* The character that begins at text[*i], of `length` bytes in all, and *i moved past it. Broken UTF-8 (a stray
+   or missing continuation byte, an overlong form, a surrogate, past U+10FFFF) gives U+FFFD and moves one byte;
+   nothing past `length` is read. */
+uint32_t r3_ui_utf8_next(const char *text, size_t length, size_t *i);
+
+/* ---- input, style and commands ---- */
 
 typedef struct {
     int mouse_x, mouse_y; /* in buffer pixels */
@@ -43,7 +79,24 @@ typedef struct {
     uint16_t widget, widget_hot, widget_held, accent, focus;
     uint8_t panel_alpha; /* 255 = solid panels */
     int padding, spacing; /* in font pixels: multiplied by the scale */
+    const r3_ui_font *font, *title_font; /* widgets and free text; panel titles. NULL: r3_ui_font_small */
 } r3_ui_style;
+
+typedef enum { R3_UI_LEFT, R3_UI_CENTER, R3_UI_RIGHT } r3_ui_align;
+typedef enum { R3_UI_PLAIN, R3_UI_SHADOW, R3_UI_OUTLINE } r3_ui_edge;
+
+/* How r3_ui_print sets text. All zeros is a valid start: the style's font at the UI's scale, black, left
+   aligned, no wrapping, no edge. */
+typedef struct {
+    const r3_ui_font *font; /* NULL: style.font */
+    int scale;              /* font pixel size; 0: the UI's */
+    uint16_t color;
+    uint16_t edge_color;
+    r3_ui_edge edge;        /* SHADOW: one font pixel down and right. OUTLINE: one font pixel all round */
+    r3_ui_align align;      /* of every line: within `width`, or around x when width is 0 (CENTER: x is the
+                               middle, RIGHT: x is the right edge) */
+    int width;              /* > 0: lines break between words to fit (inside a word only if it alone is wider) */
+} r3_ui_text_style;
 
 /* One drawing command of a recorded frame. */
 typedef enum { R3_UI_RECT, R3_UI_GLYPHS } r3_ui_command_type;
@@ -54,17 +107,19 @@ typedef struct {
     uint8_t scale;          /* GLYPHS: font pixel size */
     uint8_t reserved;
     uint16_t color, reserved2;
-    int32_t x, y, w, h;     /* RECT: the rectangle. GLYPHS: where the text starts, and in w the x that no character
-                               may cross (h is not used) */
-    uint32_t text, length;  /* GLYPHS: the characters, in the text buffer given to r3_ui_record */
+    int32_t x, y, w, h;     /* RECT: the rectangle. GLYPHS: the pen at the top of the line, and in w the x that no
+                               character may cross (h is not used) */
+    uint32_t text, length;  /* GLYPHS: one line of UTF-8, in the text buffer given to r3_ui_record */
+    const r3_ui_font *font; /* GLYPHS */
 } r3_ui_command;
 
 #define R3_UI_MAX_PANELS 16 /* panels whose height is remembered; past that, panels of height 0 may lose theirs */
+#define R3_UI_FORMAT_BYTES 1024 /* the longest formatted text, the terminating zero included */
 
 typedef struct {
     r3_context *ctx;
     r3_ui_style style;
-    int scale; /* font pixel size: 1 = 6 x 8 per character */
+    int scale; /* font pixel size: 1 = the font as drawn, 2 = every pixel 2 x 2, ... (at most 255) */
     r3_ui_input input;
     int mouse_was_down, mouse_pressed, mouse_released;
     uint32_t held;         /* the widget the mouse went down on, until it comes up */
@@ -108,9 +163,16 @@ int r3_ui_slider(r3_ui *ui, const char *label, float *value, float min, float ma
 void r3_ui_progress(r3_ui *ui, float fraction);
 void r3_ui_separator(r3_ui *ui);
 
-/* Free text anywhere (HUD), with a one-pixel shadow when style.text_shadow differs from the colour. */
+/* Free text anywhere (HUD), x and y its top left corner, with a one-pixel shadow when style.text_shadow differs
+   from the colour. "\n" starts a new line; the formatted text is cut at R3_UI_FORMAT_BYTES - 1 bytes. */
 void r3_ui_text(r3_ui *ui, int x, int y, uint16_t color, const char *format, ...);
-int r3_ui_text_width(const r3_ui *ui, const char *text); /* of the whole string, "##" included, as r3_ui_text draws it */
-int r3_ui_line_height(const r3_ui *ui);
+/* Free text set as `style` says: font, size, alignment, wrapping, shadow or outline. */
+void r3_ui_print(r3_ui *ui, int x, int y, const r3_ui_text_style *style, const char *format, ...);
+
+/* The size r3_ui_print gives text (the edge not counted): the widest line, to the right edge of its last ink,
+   and the lines times the line height. */
+void r3_ui_text_size(const r3_ui *ui, const r3_ui_text_style *style, const char *text, int *width, int *height);
+int r3_ui_text_width(const r3_ui *ui, const char *text); /* in style.font, of the whole string, "##" included */
+int r3_ui_line_height(const r3_ui *ui);                  /* of style.font */
 
 #endif
