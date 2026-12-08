@@ -70,7 +70,7 @@ target_link_libraries(my_game PRIVATE r3dsr::model) # renderer, UI, particles an
 | `r3dsr_model.h`, `r3dsr_model.c`, `r3dsr_obj.c`, `r3dsr_map.c`, `r3dsr_iqm.c` | Loaders and skinning (`r3dsr_model_internal.h` is private to them) |
 | `demo.c` | A benchmark: a lightmapped floor, two cubes and their shadows; prints ms per frame |
 | `examples/showcase.c` | The scene in the pictures |
-| `tests/` | Eight test programs, run by `ctest`; `tests/assets` holds the exporter files they check against |
+| `tests/` | Ten test programs, run by `ctest`; `tests/assets` holds the exporter files they check against |
 
 ## Drawing
 

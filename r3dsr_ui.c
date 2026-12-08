@@ -44,11 +44,13 @@ static size_t visible_length(const char *text)
     return hash ? (size_t)(hash - text) : strlen(text);
 }
 
-int r3_ui_text_width(const r3_ui *ui, const char *text)
+static int width_of(const r3_ui *ui, size_t length)
 {
-    size_t length = visible_length(text);
     return length ? (int)length * CELL_WIDTH * ui->scale - ui->scale : 0;
 }
+
+/* the whole string, as r3_ui_text draws it: "##" hides a suffix only in widget labels */
+int r3_ui_text_width(const r3_ui *ui, const char *text) { return width_of(ui, strlen(text)); }
 
 int r3_ui_line_height(const r3_ui *ui) { return CELL_HEIGHT * ui->scale; }
 
@@ -226,7 +228,7 @@ int r3_ui_button(r3_ui *ui, const char *label)
     const r3_ui_style *s = &ui->style;
     uint16_t fill = w.held && w.hovered ? s->widget_held : (w.hovered || w.focused) ? s->widget_hot : s->widget;
     r3_fill_rect(ui->ctx, w.x, w.y, w.w, w.h, fill, 255);
-    int text_width = r3_ui_text_width(ui, label);
+    int text_width = width_of(ui, visible_length(label));
     int tx = w.x + (w.w - text_width) / 2;
     if (tx < w.x + s->padding * ui->scale) tx = w.x + s->padding * ui->scale;
     draw_text(ui, tx, w.y + s->padding * ui->scale, s->text, label, visible_length(label), w.x + w.w);

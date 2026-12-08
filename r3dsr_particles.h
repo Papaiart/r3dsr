@@ -36,7 +36,7 @@ typedef struct {
     float life_min, life_max;  /* seconds */
     /* how they move */
     r3_vec3 gravity;           /* acceleration, units per second squared */
-    float drag;                /* fraction of the speed lost per second (0 = none) */
+    float drag;                /* air resistance in 1/s: the speed falls as e^(-drag t), to 37% in 1/drag s (0 = none) */
     /* how they look, from birth to death (linear) */
     float size_start, size_end;      /* world units */
     r3_vec3 color_start, color_end;  /* 0..1 */

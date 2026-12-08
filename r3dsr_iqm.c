@@ -3,7 +3,9 @@
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 OR LicenseRef-PapaiArt-Commercial (see LICENSE, COMMERCIAL.md)
  */
 #include "r3dsr_model_internal.h"
+#include <float.h>
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
 
 /* IQM version 2 layout (http://sauerbraten.org/iqm/ - iqm.h). Everything little-endian. */
@@ -24,6 +26,7 @@ enum {
 #define ANIM_SIZE 20
 #define IQM_LOOP 1u
 #define MAX_JOINTS 256 /* blend indices are stored as bytes */
+#define MAX_STILL_FRAMES 65536 /* frames of a file with no frame channels */
 
 typedef struct {
     const unsigned char *data;
@@ -146,7 +149,9 @@ static void blend_of(const vertex_array arrays[6], uint32_t vertex, int joint_co
     int index[4], total = 0, largest = 0;
     float sum = 0.0f;
     for (int i = 0; i < 4; i++) {
-        index[i] = arrays[IQM_BLENDINDEXES].data ? (int)component(&arrays[IQM_BLENDINDEXES], vertex, (uint32_t)i) : 0;
+        /* compared as a float first: a float or 32-bit index too large for an int must not be converted */
+        float joint = arrays[IQM_BLENDINDEXES].data ? component(&arrays[IQM_BLENDINDEXES], vertex, (uint32_t)i) : 0.0f;
+        index[i] = joint >= 0.0f && joint < (float)joint_count ? (int)joint : -1;
         w[i] = arrays[IQM_BLENDWEIGHTS].data ? component(&arrays[IQM_BLENDWEIGHTS], vertex, (uint32_t)i) : (i == 0);
         if (arrays[IQM_BLENDWEIGHTS].format == IQM_UBYTE) w[i] /= 255.0f;
         if (index[i] < 0 || index[i] >= joint_count || w[i] < 0.0f) { index[i] = 0; w[i] = 0.0f; }
@@ -198,6 +203,9 @@ int r3_load_iqm(r3_skin *skin, const void *data, size_t size, r3_load_params *pa
     if (joint_count > MAX_JOINTS) { r3i_error(params, "%u joints, at most %d are supported", (unsigned)joint_count, MAX_JOINTS); return 0; }
     if (frame_count && pose_count != joint_count) { r3i_error(params, "animation poses do not match the joints"); return 0; }
     if (frame_count && !joint_count) frame_count = 0;
+    /* with no channels the file holds nothing per frame, so the count alone cannot be trusted: every frame is the
+       rest pose, and a few are all an animation of it needs */
+    if (!channel_count && frame_count > MAX_STILL_FRAMES) { r3i_error(params, "%u frames with no channels", (unsigned)frame_count); return 0; }
 
     vertex_array arrays[6];
     if (!read_vertex_arrays(&f, vertex_count, arrays, params)) return 0;
@@ -311,9 +319,12 @@ int r3_load_iqm(r3_skin *skin, const void *data, size_t size, r3_load_params *pa
     size_t parents_size = ((size_t)joint_count * sizeof(int) + 15) & ~(size_t)15;
     size_t anims_size = ((size_t)anim_count * sizeof(r3_animation) + 15) & ~(size_t)15;
     size_t frames_size = (size_t)frame_count * joint_count * 12 * sizeof(float);
-    if (frame_count && frames_size / frame_count / 12 / sizeof(float) != joint_count) { r3i_error(params, "too many frames"); R3DSR_FREE(animation_names); goto done; }
     size_t blend_size = (size_t)skin->model.vertex_count * 4;
-    block = (unsigned char *)R3DSR_REALLOC(NULL, names_size + parents_size + anims_size + frames_size + 2 * blend_size + 1);
+    /* the sum in 64 bits: on a 32-bit CPU it must not wrap around to a small block */
+    uint64_t block_size = (uint64_t)names_size + parents_size + anims_size + (uint64_t)frame_count * joint_count * 12 * sizeof(float) +
+                          2 * (uint64_t)blend_size + 1;
+    if (block_size > (uint64_t)(SIZE_MAX / 2)) { r3i_error(params, "too many frames"); R3DSR_FREE(animation_names); goto done; }
+    block = (unsigned char *)R3DSR_REALLOC(NULL, (size_t)block_size);
     if (!block) { r3i_error(params, "out of memory"); R3DSR_FREE(animation_names); goto done; }
     const char **joint_names = (const char **)(void *)block;
     int *joint_parents = (int *)(void *)(block + names_size);
@@ -459,7 +470,7 @@ void r3_skin_sample(r3_skin_instance *instance, int animation, float seconds)
         return;
     }
     float frame = seconds * anim->framerate, count = (float)anim->frame_count;
-    if (!(frame == frame)) frame = 0.0f; /* NaN */
+    if (!(fabsf(frame) <= FLT_MAX)) frame = 0.0f; /* NaN, or an infinity that fmodf would turn into NaN */
     if (anim->loop) {
         frame = fmodf(frame, count);
         if (frame < 0.0f) frame += count;
@@ -467,8 +478,11 @@ void r3_skin_sample(r3_skin_instance *instance, int animation, float seconds)
     } else {
         frame = frame < 0.0f ? 0.0f : frame > count - 1.0f ? count - 1.0f : frame;
     }
-    int f0 = (int)frame, f1 = f0 + 1;
+    int f0 = (int)frame, f1;
     float t = frame - (float)f0;
+    if (f0 >= anim->frame_count) f0 = anim->frame_count - 1; /* a float count rounds up past 2^24 frames */
+    if (f0 < 0) f0 = 0;
+    f1 = f0 + 1;
     if (f1 >= anim->frame_count) f1 = anim->loop ? 0 : anim->frame_count - 1;
     const float *a = skin->frames + (size_t)(anim->first_frame + f0) * skin->joint_count * 12;
     const float *b = skin->frames + (size_t)(anim->first_frame + f1) * skin->joint_count * 12;

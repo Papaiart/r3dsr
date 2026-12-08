@@ -99,4 +99,8 @@ if(R3DSR_BUILD_TESTS)
     add_executable(r3dsr_test_ui tests/test_ui.c)
     target_link_libraries(r3dsr_test_ui PRIVATE r3dsr)
     add_test(NAME r3dsr_ui COMMAND r3dsr_test_ui ${R3DSR_TEST_OUTPUT})
+
+    add_executable(r3dsr_test_robustness tests/test_robustness.c)
+    target_link_libraries(r3dsr_test_robustness PRIVATE r3dsr_model)
+    add_test(NAME r3dsr_robustness COMMAND r3dsr_test_robustness ${R3DSR_TEST_OUTPUT})
 endif()

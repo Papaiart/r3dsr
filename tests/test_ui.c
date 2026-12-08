@@ -69,7 +69,9 @@ static void test_glyphs(void)
     CHECK(scaled, "scale 3: every font pixel is a 3x3 block");
 
     CHECK(r3_ui_text_width(&ui, "Hello") == (5 * 6 - 1) * 3, "text width (%d)", r3_ui_text_width(&ui, "Hello"));
-    CHECK(r3_ui_text_width(&ui, "Play##level2") == r3_ui_text_width(&ui, "Play"), "## suffix is not shown");
+    /* r3_ui_text draws "##" like any text, so its width counts it; only widget labels hide the suffix */
+    CHECK(r3_ui_text_width(&ui, "Play##level2") == (12 * 6 - 1) * 3, "the width of free text counts \"##\" and what follows (%d)",
+          r3_ui_text_width(&ui, "Play##level2"));
     int missing = 1;
     for (int c = R3_FONT_FIRST + 1; c <= R3_FONT_LAST; c++) {
         int ink = 0;

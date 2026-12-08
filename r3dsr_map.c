@@ -373,9 +373,58 @@ static void add_cells(map_state *s, const map_face *face, double (*points)[3], i
         }
 }
 
-static void build_brush(map_state *s)
+/* face i of the brush: a huge square on its plane (qbsp's BaseWindingForPlane), cut by every other plane.
+   Returns the number of corners; the corners are in *result. */
+static int brush_face(map_state *s, int i, double (**result)[3])
 {
     double (*windings)[MAX_WINDING][3] = s->windings;
+    const map_face *face = &s->faces[i];
+    int major = 0;
+    for (int k = 1; k < 3; k++) if (fabs(face->normal[k]) > fabs(face->normal[major])) major = k;
+    double up[3] = { 0.0, 0.0, 0.0 }, right[3], origin[3];
+    up[major == 2 ? 0 : 2] = 1.0;
+    double d = dot3(up, face->normal);
+    for (int k = 0; k < 3; k++) up[k] -= d * face->normal[k];
+    normalize3(up);
+    cross3(up, face->normal, right);
+    for (int k = 0; k < 3; k++) {
+        origin[k] = face->normal[k] * face->distance;
+        up[k] *= BASE_WINDING;
+        right[k] *= BASE_WINDING;
+    }
+    double (*polygon)[3] = windings[0];
+    for (int k = 0; k < 3; k++) {
+        polygon[0][k] = origin[k] - right[k] + up[k];
+        polygon[1][k] = origin[k] + right[k] + up[k];
+        polygon[2][k] = origin[k] + right[k] - up[k];
+        polygon[3][k] = origin[k] - right[k] - up[k];
+    }
+    int count = 4;
+    for (int j = 0; j < s->face_count && count >= 3; j++) {
+        if (j == i) continue;
+        const map_face *other = &s->faces[j];
+        if (dot3(face->normal, other->normal) > 1.0 - 1e-9 && fabs(face->distance - other->distance) < ON_EPSILON)
+            continue; /* the same plane written twice */
+        double (*target)[3] = polygon == windings[0] ? windings[1] : windings[0];
+        count = clip(polygon, count, target, other->normal, other->distance);
+        polygon = target;
+    }
+    *result = polygon;
+    return count;
+}
+
+static void build_brush(map_state *s)
+{
+    /* A brush must enclose a volume. A face that still reaches out to its starting square is bounded by nothing on
+       some side (fewer than 4 planes, or planes that leave the brush open) and would draw a plane across the whole
+       level: such a brush is left out, as qbsp leaves it out. */
+    for (int i = 0; i < s->face_count; i++) {
+        double (*polygon)[3];
+        int count = brush_face(s, i, &polygon);
+        for (int v = 0; v < count; v++)
+            for (int k = 0; k < 3; k++)
+                if (fabs(polygon[v][k]) > 0.5 * BASE_WINDING) return;
+    }
     for (int i = 0; i < s->face_count && !s->failed; i++) {
         const map_face *face = &s->faces[i];
         int duplicate = 0;
@@ -383,38 +432,8 @@ static void build_brush(map_state *s)
             duplicate = dot3(face->normal, s->faces[j].normal) > 1.0 - 1e-9 &&
                         fabs(face->distance - s->faces[j].distance) < ON_EPSILON;
         if (duplicate || s->builder.materials[face->material].look.hidden) continue;
-
-        /* a huge square on the plane (qbsp's BaseWindingForPlane), then cut by every other plane */
-        int major = 0;
-        for (int k = 1; k < 3; k++) if (fabs(face->normal[k]) > fabs(face->normal[major])) major = k;
-        double up[3] = { 0.0, 0.0, 0.0 }, right[3], origin[3];
-        up[major == 2 ? 0 : 2] = 1.0;
-        double d = dot3(up, face->normal);
-        for (int k = 0; k < 3; k++) up[k] -= d * face->normal[k];
-        normalize3(up);
-        cross3(up, face->normal, right);
-        for (int k = 0; k < 3; k++) {
-            origin[k] = face->normal[k] * face->distance;
-            up[k] *= BASE_WINDING;
-            right[k] *= BASE_WINDING;
-        }
-        double (*polygon)[3] = windings[0];
-        for (int k = 0; k < 3; k++) {
-            polygon[0][k] = origin[k] - right[k] + up[k];
-            polygon[1][k] = origin[k] + right[k] + up[k];
-            polygon[2][k] = origin[k] + right[k] - up[k];
-            polygon[3][k] = origin[k] - right[k] - up[k];
-        }
-        int count = 4;
-        for (int j = 0; j < s->face_count && count >= 3; j++) {
-            if (j == i) continue;
-            const map_face *other = &s->faces[j];
-            if (dot3(face->normal, other->normal) > 1.0 - 1e-9 && fabs(face->distance - other->distance) < ON_EPSILON)
-                continue; /* the same plane written twice */
-            double (*target)[3] = polygon == windings[0] ? windings[1] : windings[0];
-            count = clip(polygon, count, target, other->normal, other->distance);
-            polygon = target;
-        }
+        double (*polygon)[3];
+        int count = brush_face(s, i, &polygon);
         if (count >= 3) add_cells(s, face, polygon, count);
     }
 }

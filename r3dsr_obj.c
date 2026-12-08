@@ -17,6 +17,7 @@ typedef struct {
     r3_vec3 *normals;    size_t normal_count, normal_capacity;
     obj_corner *corners; size_t corner_count, corner_capacity;
     obj_face *faces;     size_t face_count, face_capacity;
+    size_t valid_faces;  /* faces whose indices are all in range */
     mtl_entry *mtl;      size_t mtl_count, mtl_capacity;
     char *mtl_strings;   size_t mtl_string_size, mtl_string_capacity;
     r3_vec3 *generated_normals;
@@ -314,11 +315,12 @@ static void emit(obj_state *s, r3_axis axis, float scale)
 
     for (int m = 0; m < material_count && !b->failed; m++) {
         if (s->material_first[m] == s->material_first[m + 1] || b->materials[m].look.hidden) continue;
-        r3i_begin_mesh(b, m);
-        int reset = 1;
+        int reset = 1, begun = 0;
         for (int o = s->material_first[m]; o < s->material_first[m + 1] && !b->failed; o++) {
             const obj_face *face = &s->faces[s->order[o]];
             if (!face_is_valid(s, face)) continue;
+            /* the mesh begins with its first valid face, so a material whose faces are all broken makes none */
+            if (!begun) { r3i_begin_mesh(b, m); begun = 1; }
             if (r3i_room(b, face->corner_count)) reset = 1;
             if (reset) {
                 for (size_t i = 0; i < slot_count; i++) s->slots[i].local = -1;
@@ -371,9 +373,10 @@ int r3_load_obj(r3_model *model, const char *obj, size_t obj_size, const char *m
 
     if (mtl) parse_mtl(&s, mtl, mtl_size);
     parse_obj(&s, obj, obj_size);
-    if (!s.builder.failed && !s.face_count) r3i_error(params, "no faces in the OBJ data");
-    if (!s.builder.failed && s.face_count && generate_normals(&s)) emit(&s, axis, scale);
-    int ok = s.face_count && !s.builder.failed && r3i_finish(&s.builder, model, NULL);
+    for (size_t f = 0; f < s.face_count; f++) s.valid_faces += (size_t)face_is_valid(&s, &s.faces[f]);
+    if (!s.builder.failed && !s.valid_faces) r3i_error(params, "no faces in the OBJ data");
+    if (!s.builder.failed && s.valid_faces && generate_normals(&s)) emit(&s, axis, scale);
+    int ok = s.valid_faces && !s.builder.failed && r3i_finish(&s.builder, model, NULL);
     obj_state_free(&s);
     return ok;
 }

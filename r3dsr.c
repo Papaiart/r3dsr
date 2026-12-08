@@ -431,8 +431,12 @@ static int clip_polygon(const r3_context *ctx, const r3_clip_vertex *in, int cou
         float distance_a = plane_distance(ctx, a, plane);
         float distance_b = plane_distance(ctx, b, plane);
         if (distance_a >= 0.0f) out[out_count++] = *a;
-        if ((distance_a >= 0.0f) != (distance_b >= 0.0f))
-            lerp_clip_vertex(a, b, distance_a / (distance_a - distance_b), &out[out_count++]);
+        /* always from the inside corner to the outside one: the two triangles of a shared edge walk it in opposite
+           directions, and must still cut it at the very same point, or the fill rule no longer holds */
+        if ((distance_a >= 0.0f) != (distance_b >= 0.0f)) {
+            if (distance_a >= 0.0f) lerp_clip_vertex(a, b, distance_a / (distance_a - distance_b), &out[out_count++]);
+            else lerp_clip_vertex(b, a, distance_b / (distance_b - distance_a), &out[out_count++]);
+        }
     }
     return out_count;
 }
@@ -937,6 +941,24 @@ static const span_function *pick_span(const raster_state *rs, const span_constan
     return span_variants + mipped * 4;
 }
 
+/* Texture coordinates reach the spans as 16.16 fixed point, which holds less than 32768 texels. Textures repeat, so
+   a triangle far out on a tiled surface is moved back by a whole number of texture sizes - of the base level, so
+   every mip level and the normal map stay aligned. The amount to take off one coordinate (attr), 0 for the usual
+   triangle near the origin of its texture. */
+static float texcoord_shift(const screen_vertex *v0, const screen_vertex *v1, const screen_vertex *v2, int attr,
+                            int size_bits)
+{
+    const float limit = 8192.0f;
+    float w0 = v0->attr[ATTR_INV_W], w1 = v1->attr[ATTR_INV_W], w2 = v2->attr[ATTR_INV_W];
+    if (fabsf(v0->attr[attr]) < limit * w0 && fabsf(v1->attr[attr]) < limit * w1 && fabsf(v2->attr[attr]) < limit * w2)
+        return 0.0f;
+    float a = v0->attr[attr] / w0, b = v1->attr[attr] / w1, c = v2->attr[attr] / w2;
+    float low = a < b ? (a < c ? a : c) : (b < c ? b : c), high = a > b ? (a > c ? a : c) : (b > c ? b : c);
+    float size = (float)(1 << size_bits), middle = 0.5f * low + 0.5f * high;
+    if (!(fabsf(middle) < 1e30f)) return 0.0f; /* NaN or infinite: nothing to save */
+    return floorf(middle / size) * size;
+}
+
 static void raster_triangle(r3_context *ctx, const screen_vertex *v0, const screen_vertex *v1, const screen_vertex *v2,
                             const raster_state *rs, int stencil_delta)
 {
@@ -944,12 +966,22 @@ static void raster_triangle(r3_context *ctx, const screen_vertex *v0, const scre
     float area = ex1 * ey2 - ex2 * ey1;
     if (area == 0.0f) return;
     float inv_area = 1.0f / area;
-    float base[ATTR_COUNT], dx[ATTR_COUNT], dy[ATTR_COUNT];
+    float base[ATTR_COUNT], dx[ATTR_COUNT], dy[ATTR_COUNT], shift[ATTR_COUNT] = { 0.0f };
+    if (rs->attribute_count > 1) {
+        shift[ATTR_U] = texcoord_shift(v0, v1, v2, ATTR_U, rs->texture->width_bits);
+        shift[ATTR_V] = texcoord_shift(v0, v1, v2, ATTR_V, rs->texture->height_bits);
+        shift[ATTR_LIGHTMAP_U] = texcoord_shift(v0, v1, v2, ATTR_LIGHTMAP_U, rs->lightmap->width_bits);
+        shift[ATTR_LIGHTMAP_V] = texcoord_shift(v0, v1, v2, ATTR_LIGHTMAP_V, rs->lightmap->height_bits);
+    }
     for (int i = 0; i < rs->attribute_count; i++) {
-        float da1 = v1->attr[i] - v0->attr[i], da2 = v2->attr[i] - v0->attr[i];
+        /* u / w moved back by shift: u / w - shift * (1 / w) */
+        float a0 = v0->attr[i] - shift[i] * v0->attr[ATTR_INV_W];
+        float a1 = v1->attr[i] - shift[i] * v1->attr[ATTR_INV_W];
+        float a2 = v2->attr[i] - shift[i] * v2->attr[ATTR_INV_W];
+        float da1 = a1 - a0, da2 = a2 - a0;
         dx[i] = (da1 * ey2 - da2 * ey1) * inv_area;
         dy[i] = (da2 * ex1 - da1 * ex2) * inv_area;
-        base[i] = v0->attr[i] - dx[i] * v0->x - dy[i] * v0->y;
+        base[i] = a0 - dx[i] * v0->x - dy[i] * v0->y;
     }
 
     const screen_vertex *top = v0, *mid = v1, *bottom = v2, *swap;
@@ -1433,6 +1465,7 @@ void r3_draw_shadow_volume(r3_context *ctx, const r3_mesh *mesh, const r3_mat4 *
 
 void r3_apply_shadows(r3_context *ctx)
 {
+    if (!ctx->stencil) return; /* no stencil, no shadows */
     size_t first = (size_t)ctx->band_begin * (size_t)ctx->width;
     size_t count = (size_t)(ctx->band_end - ctx->band_begin) * (size_t)ctx->width;
     int k = ctx->shadow_brightness;

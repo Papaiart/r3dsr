@@ -10,6 +10,8 @@
 #define R3_MAX_LIGHTS 8
 #define R3_SPAN_LENGTH 16
 #define R3_MAX_MIP_LEVELS 15 /* levels after the base: enough for 32768 texels a side */
+/* One triangle's texture coordinates may span up to about 30000 texels; where they lie does not matter, since
+   textures repeat. */
 
 typedef struct { float x, y, z; } r3_vec3;
 typedef struct { float m[16]; } r3_mat4;
@@ -174,6 +176,8 @@ uint16_t r3_rgb565(int r, int g, int b);
 
 void r3_init(r3_context *ctx, int width, int height, uint16_t *color, uint16_t *depth, uint8_t *stencil,
              r3_clip_vertex *scratch, int scratch_capacity);
+/* Depth is 16 bits of near / distance: surfaces further than about 65000 * near_plane (6.5 km with a near plane of
+   0.1) round to the cleared depth and are not drawn, far plane or not. */
 void r3_set_camera(r3_context *ctx, const r3_mat4 *view, float vertical_fov_radians, float near_plane);
 /*
  * Nothing further than far_plane (depth along the view direction, in world units, like the near plane) is drawn:
@@ -252,6 +256,8 @@ void r3_prepare_mesh(const r3_context *ctx, const r3_mesh *mesh, const r3_mat4 *
    does not matter. mesh->lighting itself is ignored here, so baking again is always fresh. */
 void r3_mesh_bake_lighting(const r3_context *ctx, const r3_mesh *mesh, const r3_mat4 *model, r3_vertex_light *lighting);
 void r3_draw_prepared_mesh(r3_context *ctx, const r3_mesh *mesh, const r3_clip_vertex *vertices);
+/* Shadow volumes count in the stencil the z-pass way: the shadows are wrong while the camera is inside a volume or
+   the near plane cuts one. r3_apply_shadows does nothing to a context without a stencil buffer. */
 void r3_draw_shadow_volume(r3_context *ctx, const r3_mesh *mesh, const r3_mat4 *model, const r3_light *light, float extrusion);
 void r3_apply_shadows(r3_context *ctx);
 

@@ -97,7 +97,10 @@ void r3_emitter_update(r3_emitter *emitter, float seconds)
         }
         if (emitter->emitting && d->rate > 0.0f) {
             emitter->spawn_debt += d->rate * step;
-            while (emitter->spawn_debt >= 1.0f && emitter->count < emitter->capacity) {
+            /* a spawn fills a slot or, with a life of 0, fails: never more attempts than the pool holds, so a huge
+               rate cannot keep the loop going */
+            int attempts = emitter->capacity;
+            while (emitter->spawn_debt >= 1.0f && emitter->count < emitter->capacity && attempts-- > 0) {
                 spawn(emitter);
                 emitter->spawn_debt -= 1.0f;
             }
@@ -187,4 +190,5 @@ void r3_particle_disc(r3_texture *texture, uint16_t *texels, uint8_t *alpha, int
     texture->alpha = alpha;
     texture->width_bits = texture->height_bits = (uint8_t)size_bits;
     texture->mip_levels = 0;
+    texture->bilinear = 0; /* every field set: the texture may be a fresh local */
 }

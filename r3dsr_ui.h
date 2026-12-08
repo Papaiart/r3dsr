@@ -7,7 +7,7 @@
 
 /*
  * Immediate-mode UI for R3DSR: text, panels, buttons, checkboxes, sliders and progress bars, drawn into the
- * context's colour buffer after the 3D scene with the built-in 5x7 font (r3dsr_font.h). Nothing is allocated and
+ * context's colour buffer after the 3D scene with the built-in 5x8 font (r3dsr_font.h). Nothing is allocated and
  * nothing is kept per widget: the widgets are called every frame and answer at once.
  *
  *   r3_ui_begin(&ui, &input);
@@ -41,7 +41,7 @@ typedef struct {
     int padding, spacing; /* in font pixels: multiplied by the scale */
 } r3_ui_style;
 
-#define R3_UI_MAX_PANELS 16
+#define R3_UI_MAX_PANELS 16 /* panels whose height is remembered; past that, panels of height 0 may lose theirs */
 
 typedef struct {
     r3_context *ctx;
@@ -78,7 +78,7 @@ void r3_ui_separator(r3_ui *ui);
 
 /* Free text anywhere (HUD), with a one-pixel shadow when style.text_shadow differs from the colour. */
 void r3_ui_text(r3_ui *ui, int x, int y, uint16_t color, const char *format, ...);
-int r3_ui_text_width(const r3_ui *ui, const char *text);
+int r3_ui_text_width(const r3_ui *ui, const char *text); /* of the whole string, "##" included, as r3_ui_text draws it */
 int r3_ui_line_height(const r3_ui *ui);
 
 #endif
