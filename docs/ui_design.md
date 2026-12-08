@@ -79,28 +79,26 @@ Ugyanazok, mint a három könyvtárban eddig:
 
 ### 4.1 Rajzparancsok
 
+A 0. fázisban elkészült forma (`r3dsr_ui.h`):
+
 ```c
-typedef enum {
-    R3_UI_CMD_RECT,        /* kitöltött téglalap, színnel és átlátszósággal */
-    R3_UI_CMD_IMAGE,       /* egy kép (textúra) egy része, téglalapra nyújtva, színezve */
-    R3_UI_CMD_GLYPHS,      /* egy szövegdarab: font, kezdőpont, szín, a karakterkódok helye a szövegpufferben */
-    R3_UI_CMD_LINE,        /* vonal (fókuszkeret, aláhúzás) */
-    R3_UI_CMD_CLIP         /* a további parancsok vágási téglalapja; üres = az egész kép */
-} r3_ui_cmd_type;
+typedef enum { R3_UI_RECT, R3_UI_GLYPHS } r3_ui_command_type;
 
 typedef struct {
-    uint8_t type, alpha;
-    uint16_t color;        /* RGB565, mint mindenhol */
-    int16_t x, y, w, h;
-    uint32_t a, b;         /* típustól függ: kép és forrás téglalap, vagy szöveg kezdete és hossza */
-} r3_ui_cmd;               /* 16 bájt */
+    uint8_t type, alpha, scale, reserved;
+    uint16_t color, reserved2;  /* RGB565, mint mindenhol */
+    int32_t x, y, w, h;         /* RECT: téglalap. GLYPHS: kezdőpont, és w = az x, amin karakter nem léphet át */
+    uint32_t text, length;      /* GLYPHS: a karakterek helye a szövegpufferben */
+} r3_ui_command;                /* 32 bájt */
 ```
 
-- A lista a hívó tömbje (`r3_ui_cmd cmds[2048]`), a szövegek egy külön karakterpufferbe kerülnek. Egy tipikus
-  menü 200–400 parancs.
-- A 9-szeletes keret (5.3) a magban bomlik 9 `IMAGE` parancsra, így a backendnek nem kell ismernie.
-- Ha a lista betelik, a további parancsok elmaradnak, és `stats.dropped_commands` nő. A backend semmit nem ír
-  túl.
+- A koordináták 32 bitesek: a HUD-szöveg messze a képen kívül is kezdődhet, és a 16 bit ott csonkítana.
+- A lista és a szövegpuffer a hívó tömbje (`r3_ui_record`). Egy tipikus menü 200–400 parancs.
+- Ha a lista vagy a szövegpuffer betelik, a további parancsok elmaradnak, és a `dropped_commands` nő. Semmi nem
+  íródik a tömbök mögé.
+- Később jön: `IMAGE` (kép vagy egy része, téglalapra nyújtva, színezve; 6. fejezet), `LINE` (fókuszkeret,
+  aláhúzás), `CLIP` (vágási téglalap). A 9-szeletes keret (5.3) a magban bomlik 9 `IMAGE` parancsra, így a
+  backendnek nem kell ismernie.
 
 ### 4.2 Az R3DSR backend
 
@@ -111,14 +109,26 @@ void r3_ui_render(r3_context *ctx, const r3_ui *ui); /* a parancslista kirajzol�
 - A `RECT` és a `LINE` a meglévő `r3_fill_rect` és `r3_draw_line_2d` függvényekre megy.
 - Az `IMAGE` egy új R3DSR-függvényre (6. fejezet).
 - A `GLYPHS` a font képéből rajzol `IMAGE`-ként vagy közvetlen pixelírással.
-- A sávok (`r3_set_band`) ingyen működnek: minden szál ugyanazt a parancslistát rajzolja a saját sávjába. Most
-  ez nem megy, mert a widgetek hívása a bemenetet is feldolgozza, így egy frame-ben csak egyszer futhat.
+- A sávok (`r3_set_band`) ingyen működnek: minden szál ugyanazt a parancslistát rajzolja a saját sávjába. A
+  rögzítés nélkül ez nem megy, mert a widgetek hívása a bemenetet is feldolgozza, így egy frame-ben csak egyszer
+  futhat. A sávok kontextusai ugyanabból a `blend_phase`-ből induljanak, ahogy a 3D rajzolásnál is.
 
 ### 4.3 Átmenet a mostani API-ról
 
-A 0. fázisban a mostani függvények neve és viselkedése nem változik: a `r3_ui_end` a végén meghívja az
-`r3_ui_render`-t. **Elfogadási teszt:** a régi és az új UI a teszt- és demóképeken bájtra ugyanazt a képet adja.
-Ezután a változások már lehetnek törők (0.x verzió), de mindig a négy felhasználó átvitelével együtt.
+A mostani függvények neve és viselkedése nem változott. Két mód van:
+
+- **Azonnali rajzolás (alapértelmezés).** Amíg nincs lista megadva, minden widget azonnal rajzol, pontosan úgy,
+  mint eddig. A négy mostani felhasználónak semmit nem kell változtatnia.
+- **Rögzítés.** Az `r3_ui_record(ui, commands, capacity, text, text_capacity)` után a widgetek parancsokat írnak.
+  Egy frame rögzítése az `r3_ui_begin`-nel indul, és az `r3_ui_end` nem rajzol: a frame-et az
+  `r3_ui_render(ctx, ui)` rajzolja ki, akár sávonként többször. Az `r3_ui_record(ui, NULL, 0, NULL, 0)` visszavált
+  az azonnali rajzolásra.
+
+**Elfogadási teszt** (`tests/test_ui.c`, `test_recording`): ugyanaz a menü azonnal rajzolva, rögzítve és egyben
+kirajzolva, valamint rögzítve és két sávban kirajzolva bájtra ugyanazt a képet adja. A túl kicsi listák esetén a
+`dropped_commands` nő, és a tömbök mögötti őrbájtok érintetlenek. A régi képernyőképek és a többi teszt
+változatlanul zöld. Ezután a változások már lehetnek törők (0.x verzió), de mindig a négy felhasználó
+átvitelével együtt.
 
 ## 5. Fontok és szöveg
 
@@ -291,7 +301,7 @@ Minden fázis végén: a négy felhasználó átvive, a tesztek zöldek, és az 
 
 | Fázis | Tartalom | Kész, ha |
 |---|---|---|
-| **0. Parancslista** | A mag parancslistát ír, az R3DSR backend rajzol; a régi API változatlan | A demók és a tesztek képe bájtra egyezik a mostanival |
+| **0. Parancslista** ✔ | A mag parancslistát ír, az R3DSR backend rajzol; a régi API változatlan | A demók és a tesztek képe bájtra egyezik a mostanival |
 | **1. Szöveg** | UTF-8, fontformátum, változó szélesség, ékezetes beépített fontok, igazítás, tördelés, körvonal | „Beállítások”, „Kilépés”, „Hangerő: 80%” helyesen jelenik meg két méretben |
 | **2. Elrendezés** | Virtuális felbontás, horgonyok, biztonsági sáv, sor, rács, ID-verem, állapottábla | Egy 640x360-ra tervezett menü 1920x1080-on 3×-os, élesen |
 | **3. Menük gamepaddal** | Új bemenet, ismétlés, térbeli fókusz, képernyő-verem, modális ablak, fülek, választó, lista görgetéssel, leírássor | Egy teljes menü (Fő → Beállítások → fülek → vissza, kilépés megerősítéssel) végigjárható csak gamepaddal |

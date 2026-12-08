@@ -227,6 +227,101 @@ static void test_panel_height(void)
 
 /* ---- screenshots ---- */
 
+/* One frame of a menu with every widget, the focus frame, HUD text off the edges and characters outside the font,
+   into a context that may be a band of the buffer; record: commands for r3_ui_record, or NULL to draw at once. */
+static void full_menu_frame(r3_ui *u, const r3_ui_input *in, int *shadows, float *volume)
+{
+    r3_ui_begin(u, in);
+    r3_ui_panel_begin(u, "Options##main", 20, 12, 180, 0);
+    r3_ui_label(u, "Frame %d", 3);
+    r3_ui_button(u, "Start");
+    r3_ui_checkbox(u, "Shadows", shadows);
+    r3_ui_slider(u, "Volume", volume, 0.0f, 1.0f);
+    r3_ui_progress(u, 0.4f);
+    r3_ui_separator(u);
+    r3_ui_button(u, "Quit, with a label too long for its button");
+    r3_ui_panel_end(u);
+    r3_ui_text(u, 230, 4, r3_rgb565(255, 255, 0), "%d fps", 60);
+    r3_ui_text(u, W - 20, H - 6, 0xFFFF, "cut off at the edges \x80\xFF\t");
+    r3_ui_text(u, -1000000, 50, 0xFFFF, "far off screen");
+    r3_ui_end(u);
+}
+
+static void record_menu(r3_ui *u, r3_context *c, r3_ui_command *commands, int capacity, char *text, uint32_t text_capacity)
+{
+    r3_ui_init(u, c, 2);
+    if (commands) r3_ui_record(u, commands, capacity, text, text_capacity);
+    int shadows = 1;
+    float volume = 0.5f;
+    r3_ui_input none = mouse(0, 0, 0);
+    r3_ui_input in[3] = { none, key(1), key(1) }; /* the focus frame needs keys; the panel's height needs a frame */
+    for (int f = 0; f < 3; f++) {
+        r3_clear(c, 0x0841);
+        c->blend_phase = 0; /* every frame dithers its translucent rectangles alike */
+        full_menu_frame(u, &in[f], &shadows, &volume);
+    }
+}
+
+static void test_recording(void)
+{
+    static uint16_t direct[W * H];
+    static r3_ui_command commands[1024];
+    static char text[4096];
+
+    /* drawn at once */
+    reset_buffer();
+    r3_ui at_once;
+    record_menu(&at_once, &ctx, NULL, 0, NULL, 0);
+    memcpy(direct, color, sizeof direct);
+
+    /* recorded, then drawn in one go */
+    reset_buffer();
+    r3_ui recorded;
+    record_menu(&recorded, &ctx, commands, 1024, text, sizeof text);
+    ctx.blend_phase = 0; /* as the frame drawn at once started */
+    r3_ui_render(&ctx, &recorded);
+    CHECK(recorded.command_count > 20 && recorded.dropped_commands == 0, "%d commands recorded, %d dropped",
+          recorded.command_count, recorded.dropped_commands);
+    CHECK(memcmp(direct, color, sizeof direct) == 0, "the recorded frame should draw the pixels drawn at once");
+
+    /* recorded, then drawn in two bands, as two threads would */
+    r3_context top, bottom;
+    r3_init(&top, W, H, color, depth, NULL, NULL, 0);
+    r3_init(&bottom, W, H, color, depth, NULL, NULL, 0);
+    r3_set_band(&top, 0, 77);
+    r3_set_band(&bottom, 77, H);
+    r3_clear(&top, 0x0841);
+    r3_clear(&bottom, 0x0841);
+    r3_ui_render(&bottom, &recorded);
+    r3_ui_render(&top, &recorded);
+    CHECK(memcmp(direct, color, sizeof direct) == 0, "two bands drawing the same commands should give the same pixels");
+
+    /* lists too small: what fits is drawn, the rest counted, nothing written past them */
+    static r3_ui_command small[9];
+    static char small_text[13];
+    memset(small, 0xAB, sizeof small);
+    memset(small_text, 0xCD, sizeof small_text);
+    reset_buffer();
+    r3_ui tight;
+    record_menu(&tight, &ctx, small, 8, small_text, 12);
+    r3_ui_render(&ctx, &tight);
+    const unsigned char *guard = (const unsigned char *)&small[8];
+    int intact = (unsigned char)small_text[12] == 0xCD;
+    for (size_t i = 0; i < sizeof small[8]; i++) intact &= guard[i] == 0xAB;
+    CHECK(tight.command_count == 8 && tight.text_count <= 12 && tight.dropped_commands > 0 && intact,
+          "full lists: %d commands, %u bytes of text, %d dropped, guards %s", tight.command_count,
+          (unsigned)tight.text_count, tight.dropped_commands, intact ? "intact" : "overwritten");
+
+    /* back to drawing at once */
+    r3_ui_record(&tight, NULL, 0, NULL, 0);
+    reset_buffer();
+    r3_ui_text(&tight, 0, 0, 0xFFFF, "A");
+    int lit = 0;
+    for (int y = 0; y < 16; y++)
+        for (int x = 0; x < 10; x++) lit += color[y * W + x] == 0xFFFF;
+    CHECK(tight.command_count == 0 && lit > 10, "r3_ui_record(NULL) should draw at once again: %d pixels lit", lit);
+}
+
 static void test_screenshots(const char *out)
 {
     static uint8_t rgb[W * H * 3];
@@ -291,6 +386,7 @@ int main(int argc, char **argv)
     test_keys();
     test_same_labels();
     test_panel_height();
+    test_recording();
     test_screenshots(out);
     printf("%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

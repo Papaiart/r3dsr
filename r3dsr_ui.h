@@ -22,6 +22,10 @@
  * Mouse and keyboard / gamepad both work: up and down move the focus from widget to widget, activate presses
  * the focused one, left and right change sliders and checkboxes. A widget is known by its label; two widgets
  * with the same text in one panel tell themselves apart with a suffix that is not shown: "Play##level2".
+ *
+ * Drawing at once or recording: by default every widget draws into the context as it is called. Given a command
+ * list (r3_ui_record), the widgets write drawing commands into it instead, and r3_ui_render draws them - the same
+ * pixels, but whenever and as often as you like: after the 3D scene, or once per band on several threads.
  */
 
 #include "r3dsr.h"
@@ -41,6 +45,20 @@ typedef struct {
     int padding, spacing; /* in font pixels: multiplied by the scale */
 } r3_ui_style;
 
+/* One drawing command of a recorded frame. */
+typedef enum { R3_UI_RECT, R3_UI_GLYPHS } r3_ui_command_type;
+
+typedef struct {
+    uint8_t type;           /* r3_ui_command_type */
+    uint8_t alpha;          /* RECT: 255 = solid */
+    uint8_t scale;          /* GLYPHS: font pixel size */
+    uint8_t reserved;
+    uint16_t color, reserved2;
+    int32_t x, y, w, h;     /* RECT: the rectangle. GLYPHS: where the text starts, and in w the x that no character
+                               may cross (h is not used) */
+    uint32_t text, length;  /* GLYPHS: the characters, in the text buffer given to r3_ui_record */
+} r3_ui_command;
+
 #define R3_UI_MAX_PANELS 16 /* panels whose height is remembered; past that, panels of height 0 may lose theirs */
 
 typedef struct {
@@ -58,11 +76,25 @@ typedef struct {
     uint32_t panel_id;
     int panel_x, panel_y, panel_width, cursor_y;
     struct { uint32_t id; int height; } panel_heights[R3_UI_MAX_PANELS];
+    /* recording (r3_ui_record): the frame's commands, from r3_ui_begin on; NULL commands = draw at once */
+    r3_ui_command *commands;
+    int command_count, command_capacity;
+    char *text;
+    uint32_t text_count, text_capacity;
+    int dropped_commands;  /* this frame's commands that did not fit, in either list */
 } r3_ui;
 
 void r3_ui_init(r3_ui *ui, r3_context *ctx, int scale);
 void r3_ui_begin(r3_ui *ui, const r3_ui_input *input);
 void r3_ui_end(r3_ui *ui);
+
+/* Records from now on into commands (capacity of them) and text (text_capacity bytes, the characters of the
+   GLYPHS commands); every r3_ui_begin starts the list again. Commands that do not fit are left out and counted in
+   dropped_commands. commands NULL: draw at once again. A menu takes a few hundred commands and a few KB of text. */
+void r3_ui_record(r3_ui *ui, r3_ui_command *commands, int capacity, char *text, uint32_t text_capacity);
+/* Draws the recorded commands into ctx, in order, clipped to its band: call it once per band to share the work
+   between threads. The pixels are those the widgets would have drawn at once. */
+void r3_ui_render(r3_context *ctx, const r3_ui *ui);
 
 /* height 0 fits the panel to what was in it last frame (so the very first frame draws no background). */
 void r3_ui_panel_begin(r3_ui *ui, const char *title, int x, int y, int width, int height);

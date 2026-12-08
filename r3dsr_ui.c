@@ -54,14 +54,15 @@ int r3_ui_text_width(const r3_ui *ui, const char *text) { return width_of(ui, st
 
 int r3_ui_line_height(const r3_ui *ui) { return CELL_HEIGHT * ui->scale; }
 
+/* ---- the R3DSR backend: what a command draws ---- */
+
 /* Draws up to `length` characters, stopping before one would cross max_x. Positions are 64-bit so text placed
    anywhere, however far off screen, cannot overflow; only what can be seen reaches r3_fill_rect. */
-static void draw_text(r3_ui *ui, int64_t x, int64_t y, uint16_t color, const char *text, size_t length, int64_t max_x)
+static void glyphs(r3_context *ctx, int k, int64_t x, int64_t y, uint16_t color, const char *text, size_t length, int64_t max_x)
 {
-    const int k = ui->scale;
-    if (y >= ui->ctx->height || y + CELL_HEIGHT * k <= 0) return;
+    if (y >= ctx->height || y + CELL_HEIGHT * k <= 0) return;
     for (size_t i = 0; i < length; i++, x += CELL_WIDTH * k) {
-        if (x + R3_FONT_WIDTH * k > max_x || x >= ui->ctx->width) return;
+        if (x + R3_FONT_WIDTH * k > max_x || x >= ctx->width) return;
         if (x + CELL_WIDTH * k <= 0) continue;
         unsigned char c = (unsigned char)text[i];
         if (c < R3_FONT_FIRST || c > R3_FONT_LAST) c = '?';
@@ -73,11 +74,70 @@ static void draw_text(r3_ui *ui, int64_t x, int64_t y, uint16_t color, const cha
                 /* runs of ink as one rectangle */
                 int run = 1;
                 while (column + run < R3_FONT_WIDTH && (bits & (0x10 >> (column + run)))) run++;
-                r3_fill_rect(ui->ctx, (int)(x + column * k), (int)(y + row * k), run * k, k, color, 255);
+                r3_fill_rect(ctx, (int)(x + column * k), (int)(y + row * k), run * k, k, color, 255);
                 column += run - 1;
             }
         }
     }
+}
+
+void r3_ui_render(r3_context *ctx, const r3_ui *ui)
+{
+    for (int i = 0; i < ui->command_count; i++) {
+        const r3_ui_command *c = &ui->commands[i];
+        if (c->type == R3_UI_RECT) r3_fill_rect(ctx, c->x, c->y, c->w, c->h, c->color, c->alpha);
+        else if (c->type == R3_UI_GLYPHS) glyphs(ctx, c->scale, c->x, c->y, c->color, ui->text + c->text, c->length, c->w);
+    }
+}
+
+/* ---- the core: commands, drawn at once or recorded ---- */
+
+void r3_ui_record(r3_ui *ui, r3_ui_command *commands, int capacity, char *text, uint32_t text_capacity)
+{
+    ui->commands = commands;
+    ui->command_capacity = commands && capacity > 0 ? capacity : 0;
+    ui->text = commands ? text : NULL;
+    ui->text_capacity = commands && text ? text_capacity : 0;
+    ui->command_count = 0;
+    ui->text_count = 0;
+    ui->dropped_commands = 0;
+}
+
+static r3_ui_command *next_command(r3_ui *ui)
+{
+    if (ui->command_count >= ui->command_capacity) { ui->dropped_commands++; return NULL; }
+    r3_ui_command *c = &ui->commands[ui->command_count++];
+    memset(c, 0, sizeof *c);
+    return c;
+}
+
+static void emit_rect(r3_ui *ui, int x, int y, int w, int h, uint16_t color, uint8_t alpha)
+{
+    if (!ui->commands) { r3_fill_rect(ui->ctx, x, y, w, h, color, alpha); return; }
+    if (!alpha || w <= 0 || h <= 0) return; /* nothing r3_fill_rect would draw */
+    r3_ui_command *c = next_command(ui);
+    if (!c) return;
+    c->type = R3_UI_RECT;
+    c->x = x; c->y = y; c->w = w; c->h = h;
+    c->color = color;
+    c->alpha = alpha;
+}
+
+static void draw_text(r3_ui *ui, int64_t x, int64_t y, uint16_t color, const char *text, size_t length, int64_t max_x)
+{
+    if (!ui->commands) { glyphs(ui->ctx, ui->scale, x, y, color, text, length, max_x); return; }
+    if (!length) return;
+    if (length > ui->text_capacity - ui->text_count) { ui->dropped_commands++; return; }
+    r3_ui_command *c = next_command(ui);
+    if (!c) return;
+    memcpy(ui->text + ui->text_count, text, length);
+    c->type = R3_UI_GLYPHS;
+    c->scale = (uint8_t)(ui->scale < 255 ? ui->scale : 255);
+    c->x = (int32_t)x; c->y = (int32_t)y; c->w = (int32_t)max_x;
+    c->color = color;
+    c->text = ui->text_count;
+    c->length = (uint32_t)length;
+    ui->text_count += (uint32_t)length;
 }
 
 static void draw_text_shadowed(r3_ui *ui, int64_t x, int64_t y, uint16_t color, const char *text, size_t length, int64_t max_x)
@@ -99,10 +159,10 @@ void r3_ui_text(r3_ui *ui, int x, int y, uint16_t color, const char *format, ...
 static void outline(r3_ui *ui, int x, int y, int w, int h, uint16_t color)
 {
     int k = ui->scale;
-    r3_fill_rect(ui->ctx, x, y, w, k, color, 255);
-    r3_fill_rect(ui->ctx, x, y + h - k, w, k, color, 255);
-    r3_fill_rect(ui->ctx, x, y + k, k, h - 2 * k, color, 255);
-    r3_fill_rect(ui->ctx, x + w - k, y + k, k, h - 2 * k, color, 255);
+    emit_rect(ui, x, y, w, k, color, 255);
+    emit_rect(ui, x, y + h - k, w, k, color, 255);
+    emit_rect(ui, x, y + k, k, h - 2 * k, color, 255);
+    emit_rect(ui, x + w - k, y + k, k, h - 2 * k, color, 255);
 }
 
 /* ---- frame and widgets ---- */
@@ -117,6 +177,9 @@ static uint32_t hash_label(uint32_t seed, const char *text)
 void r3_ui_begin(r3_ui *ui, const r3_ui_input *input)
 {
     ui->input = *input;
+    ui->command_count = 0; /* a recorded frame starts here */
+    ui->text_count = 0;
+    ui->dropped_commands = 0;
     ui->mouse_pressed = input->mouse_down && !ui->mouse_was_down;
     ui->mouse_released = !input->mouse_down && ui->mouse_was_down;
     ui->last_focus_count = ui->focus_count;
@@ -187,10 +250,10 @@ void r3_ui_panel_begin(r3_ui *ui, const char *title, int x, int y, int width, in
     const r3_ui_style *s = &ui->style;
     int k = ui->scale, title_height = row_height(ui);
     if (height > 0) {
-        r3_fill_rect(ui->ctx, x, y, width, height, s->panel, s->panel_alpha);
+        emit_rect(ui, x, y, width, height, s->panel, s->panel_alpha);
         outline(ui, x, y, width, height, s->border);
     }
-    r3_fill_rect(ui->ctx, x, y, width, title_height, s->title, 255);
+    emit_rect(ui, x, y, width, title_height, s->title, 255);
     size_t length = visible_length(title);
     draw_text(ui, x + s->padding * 2 * k, y + s->padding * k, s->title_text, title, length, x + width - s->padding * k);
     ui->cursor_y = y + title_height + s->spacing * 2 * k;
@@ -227,7 +290,7 @@ int r3_ui_button(r3_ui *ui, const char *label)
     widget w = place(ui, hash_label(ui->panel_id, label), row_height(ui), 1);
     const r3_ui_style *s = &ui->style;
     uint16_t fill = w.held && w.hovered ? s->widget_held : (w.hovered || w.focused) ? s->widget_hot : s->widget;
-    r3_fill_rect(ui->ctx, w.x, w.y, w.w, w.h, fill, 255);
+    emit_rect(ui, w.x, w.y, w.w, w.h, fill, 255);
     int text_width = width_of(ui, visible_length(label));
     int tx = w.x + (w.w - text_width) / 2;
     if (tx < w.x + s->padding * ui->scale) tx = w.x + s->padding * ui->scale;
@@ -245,8 +308,8 @@ int r3_ui_checkbox(r3_ui *ui, const char *label, int *value)
     if (w.focused && ui->input.left) *value = 0;
     if (w.focused && ui->input.right) *value = 1;
     int box = w.h;
-    r3_fill_rect(ui->ctx, w.x, w.y, box, box, (w.hovered || w.focused) ? s->widget_hot : s->widget, 255);
-    if (*value) r3_fill_rect(ui->ctx, w.x + 3 * k, w.y + 3 * k, box - 6 * k, box - 6 * k, s->accent, 255);
+    emit_rect(ui, w.x, w.y, box, box, (w.hovered || w.focused) ? s->widget_hot : s->widget, 255);
+    if (*value) emit_rect(ui, w.x + 3 * k, w.y + 3 * k, box - 6 * k, box - 6 * k, s->accent, 255);
     draw_text(ui, w.x + box + 2 * s->padding * k, w.y + s->padding * k, s->text, label, visible_length(label), w.x + w.w);
     draw_focus(ui, &w);
     return (*value != 0) != before;
@@ -265,8 +328,8 @@ int r3_ui_slider(r3_ui *ui, const char *label, float *value, float min, float ma
     if (w.focused && ui->input.right) *value += range * 0.05f;
     if (min <= max) *value = *value < min ? min : *value > max ? max : *value;
     float t = range != 0.0f ? (*value - min) / range : 0.0f;
-    r3_fill_rect(ui->ctx, w.x, w.y, w.w, w.h, (w.hovered || w.focused) ? s->widget_hot : s->widget, 255);
-    r3_fill_rect(ui->ctx, w.x, w.y, (int)((float)w.w * (t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t) + 0.5f), w.h, s->accent, 160);
+    emit_rect(ui, w.x, w.y, w.w, w.h, (w.hovered || w.focused) ? s->widget_hot : s->widget, 255);
+    emit_rect(ui, w.x, w.y, (int)((float)w.w * (t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t) + 0.5f), w.h, s->accent, 160);
     char text[128];
     snprintf(text, sizeof text, "%.*s: %.2f", (int)visible_length(label), label, (double)*value);
     draw_text(ui, w.x + s->padding * 2 * ui->scale, w.y + s->padding * ui->scale, s->text, text, strlen(text), w.x + w.w);
@@ -279,12 +342,12 @@ void r3_ui_progress(r3_ui *ui, float fraction)
     widget w = place(ui, 0, (CELL_HEIGHT / 2 + 2) * ui->scale, 0);
     float t = fraction < 0.0f ? 0.0f : fraction > 1.0f ? 1.0f : fraction;
     if (!(fraction == fraction)) t = 0.0f; /* NaN */
-    r3_fill_rect(ui->ctx, w.x, w.y, w.w, w.h, ui->style.widget, 255);
-    r3_fill_rect(ui->ctx, w.x, w.y, (int)((float)w.w * t + 0.5f), w.h, ui->style.accent, 255);
+    emit_rect(ui, w.x, w.y, w.w, w.h, ui->style.widget, 255);
+    emit_rect(ui, w.x, w.y, (int)((float)w.w * t + 0.5f), w.h, ui->style.accent, 255);
 }
 
 void r3_ui_separator(r3_ui *ui)
 {
     widget w = place(ui, 0, ui->scale, 0);
-    r3_fill_rect(ui->ctx, w.x, w.y, w.w, w.h, ui->style.border, 255);
+    emit_rect(ui, w.x, w.y, w.w, w.h, ui->style.border, 255);
 }
