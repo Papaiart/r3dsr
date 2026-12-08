@@ -1,0 +1,314 @@
+# A UI továbbfejlesztése: tervdokumentum (játékok először)
+
+Tervdokumentum, 2026-12-08. A kérdés: hogyan lesz az R3DSR UI-jából olyan eszköz, ami egy kész videójáték
+menüihez és HUD-jához elég, később pedig alkalmazásokhoz is.
+
+**Röviden:** a UI ne rajzoljon közvetlenül, hanem rajzparancsok listáját állítsa elő, amit egy backend (elsőként
+az R3DSR) rajzol ki. Erre épülnek sorban: UTF-8 és cserélhető fontok, elrendezés, gamepad-navigáció
+képernyőkkel, képek és skinek, végül HUD-elemek és animációk. Minden fázis után a meglévő demók működnek, és a
+tesztek zöldek. Külön repóba akkor költözik, amikor már R3DSR nélkül is fordul és az API stabil (6. fázis).
+
+**Állapot:** terv, kód még nincs. A 12. fejezet nyitott kérdéseit a munka előtt el kell dönteni.
+
+## 1. Cél és hatókör
+
+**Játékokhoz (ez a terv):**
+
+- főmenü, beállítások, szünet menü, megerősítő ablak, gamepaddal végig vezérelhetően;
+- HUD: életerő- és egyéb sávok, ikon számlálóval, értesítések, felirat körvonallal;
+- magyar (és más latin betűs) szöveg ékezetekkel;
+- bármilyen felbontáson olvasható, TV-n is (biztonsági sáv a kép szélén).
+
+**Később, alkalmazásokhoz (nem része ennek a tervnek, de az architektúra ne zárja ki):** szövegbevitel kurzorral
+és kijelöléssel, vágólap, táblázat, fa nézet, menüsor, DPI-skálázás.
+
+**Nem cél:** jobbról balra írás, összetett írásrendszerek (arab, dévanágari), TrueType-renderelés futás közben,
+retained-mode widgetfa, saját szálkezelés.
+
+## 2. Mi van most
+
+`r3dsr_ui.h/.c` (kb. 290 sor) és `r3dsr_font.h` (5x8-as bitmap font, ASCII 32–126):
+
+- immediate-mode: a widgeteket minden frame-ben meg kell hívni, és azonnal válaszolnak;
+- panel (cím, automatikus magasság), címke, gomb, jelölőnégyzet, csúszka, folyamatjelző, elválasztó, szabad
+  szöveg árnyékkal;
+- egér és billentyű/gamepad: fel/le lépteti a fókuszt a hívási sorrendben, `activate` megnyom, balra/jobbra
+  állít;
+- az azonosító a címke hash-e, `##` utótaggal megkülönböztethető;
+- nem foglal memóriát, nincs globális állapot.
+
+A korlátok, amik játékhoz kevesek:
+
+| Korlát | Miért gond játékban |
+|---|---|
+| Csak ASCII, fix szélességű 5x8 font | „Beállítások”, „Kilépés” `?`-lel jelenik meg; a kis font nagy felbontáson olvashatatlan |
+| A UI közvetlenül `r3_fill_rect`-et hív | Nem rajzolható más rendererrel, nem vágható, nem tesztelhető rajzolás nélkül |
+| Egy oszlop, widgetek egymás alatt | Nincs sor, rács, igazítás, horgony a képernyő sarkaihoz |
+| Fókusz csak fel/le, hívási sorrendben | Rácsos menü (pl. pályaválasztó) nem navigálható 2D-ben |
+| Nincs képernyő-verem, modális ablak, fül | A „Vissza” gomb és a „Biztosan kilépsz?” kézzel szerelendő |
+| Nincs kép, ikon, skin | Egy játék saját kinézetet akar, nem a beépített színeket |
+| Nincs animáció | A menü merevnek hat |
+| Az R3DSR-ben nincs 2D képrajzoló függvény | Ikonhoz és skinhez kell egy (lásd 6. fejezet) |
+
+A UI-t most négy program használja: az R3DSR `win32_demo` és `examples/showcase`, a P3DSR `demo`, és az A3DSR
+`win32_demo/showcase`. Ezeket minden fázis után át kell vinni az új API-ra.
+
+## 3. Alapelvek
+
+Ugyanazok, mint a három könyvtárban eddig:
+
+1. **C99, függőség nélkül.** A UI magja csak a libc-t használja.
+2. **A hívó adja a memóriát.** A parancslista, az állapottáblák és a font a hívó tömbjeiben vannak. A UI nem
+   foglal; ha valami betelik, azt jelzi (számláló az `r3_ui_stats`-ban), nem ír túl.
+3. **Immediate mode marad.** Ami frame-ek között megmarad (fókusz, görgetési pozíció, animációk), az kis, rögzített
+   méretű táblákban van ID szerint.
+4. **Determinisztikus.** Ugyanaz a bemenet és ugyanaz a `dt` ugyanazt a parancslistát adja, minden gépen. Ez a
+   replayeknél és a teszteknél is számít.
+5. **Nincs globális állapot.** Két UI két szálon egymástól függetlenül futhat.
+6. **Rendereren kívüli mag.** A mag nem tud az R3DSR-ről; az R3DSR csak egy backend.
+
+## 4. Architektúra
+
+```
+  játék ──input, dt──▶ UI mag ──▶ parancslista ──▶ backend ──▶ képpuffer
+                       (ID, elrendezés,            (R3DSR: r3_fill_rect,
+                        fókusz, widgetek)           r3_draw_image, sávonként)
+                          │
+                          └──▶ eseménylista ──▶ játék (hangok: A3DSR)
+```
+
+### 4.1 Rajzparancsok
+
+```c
+typedef enum {
+    R3_UI_CMD_RECT,        /* kitöltött téglalap, színnel és átlátszósággal */
+    R3_UI_CMD_IMAGE,       /* egy kép (textúra) egy része, téglalapra nyújtva, színezve */
+    R3_UI_CMD_GLYPHS,      /* egy szövegdarab: font, kezdőpont, szín, a karakterkódok helye a szövegpufferben */
+    R3_UI_CMD_LINE,        /* vonal (fókuszkeret, aláhúzás) */
+    R3_UI_CMD_CLIP         /* a további parancsok vágási téglalapja; üres = az egész kép */
+} r3_ui_cmd_type;
+
+typedef struct {
+    uint8_t type, alpha;
+    uint16_t color;        /* RGB565, mint mindenhol */
+    int16_t x, y, w, h;
+    uint32_t a, b;         /* típustól függ: kép és forrás téglalap, vagy szöveg kezdete és hossza */
+} r3_ui_cmd;               /* 16 bájt */
+```
+
+- A lista a hívó tömbje (`r3_ui_cmd cmds[2048]`), a szövegek egy külön karakterpufferbe kerülnek. Egy tipikus
+  menü 200–400 parancs.
+- A 9-szeletes keret (5.3) a magban bomlik 9 `IMAGE` parancsra, így a backendnek nem kell ismernie.
+- Ha a lista betelik, a további parancsok elmaradnak, és `stats.dropped_commands` nő. A backend semmit nem ír
+  túl.
+
+### 4.2 Az R3DSR backend
+
+```c
+void r3_ui_render(r3_context *ctx, const r3_ui *ui); /* a parancslista kirajzolása */
+```
+
+- A `RECT` és a `LINE` a meglévő `r3_fill_rect` és `r3_draw_line_2d` függvényekre megy.
+- Az `IMAGE` egy új R3DSR-függvényre (6. fejezet).
+- A `GLYPHS` a font képéből rajzol `IMAGE`-ként vagy közvetlen pixelírással.
+- A sávok (`r3_set_band`) ingyen működnek: minden szál ugyanazt a parancslistát rajzolja a saját sávjába. Most
+  ez nem megy, mert a widgetek hívása a bemenetet is feldolgozza, így egy frame-ben csak egyszer futhat.
+
+### 4.3 Átmenet a mostani API-ról
+
+A 0. fázisban a mostani függvények neve és viselkedése nem változik: a `r3_ui_end` a végén meghívja az
+`r3_ui_render`-t. **Elfogadási teszt:** a régi és az új UI a teszt- és demóképeken bájtra ugyanazt a képet adja.
+Ezután a változások már lehetnek törők (0.x verzió), de mindig a négy felhasználó átvitelével együtt.
+
+## 5. Fontok és szöveg
+
+### 5.1 UTF-8
+
+- Minden szöveg UTF-8. A hibás bájtsorozat egy cserekarakterré (`?`) válik, sosem okoz túlolvasást.
+- A `printf`-es függvények megmaradnak, a 255 bájtos korlát helyett a hívó szövegpufferének mérete a határ.
+
+### 5.2 Fontformátum
+
+```c
+typedef struct {
+    uint32_t codepoint;
+    int16_t x, y;          /* helye a font képén */
+    uint8_t width, height;
+    int8_t offset_x, offset_y; /* a tollhegytől */
+    uint8_t advance;
+} r3_ui_glyph;
+
+typedef struct {
+    const r3_ui_glyph *glyphs; int glyph_count; /* kódpont szerint rendezve: bináris keresés */
+    const r3_texture *image;   /* a karakterek képe; az alpha a fedés */
+    uint8_t line_height, baseline;
+    uint32_t fallback;         /* ami nincs meg, ez lesz (pl. '?') */
+} r3_ui_font;
+```
+
+- **Változó szélesség** (`advance`), kerning csak később, ha kell.
+- **Egész számú nagyítás:** pixelfont esetén a 2× és 3× éles marad. Nagy felbontásra eleve nagyobb font kell, nem
+  nagyított kicsi.
+- **Beépített font:** a mostani 5x8-ast kiegészítem Latin-1-gyel és a Latin Extended-A blokkal (ő, ű, č, ł…), és
+  jön mellé egy nagyobb, kb. 8x12-es is címekhez. Mindkettőt a `tools/make_font.py` generálja, mint most.
+- **Saját font:** egy offline eszköz (`tools/make_font.py` bővítése, Pillow-val) BDF vagy TTF fájlból adott
+  méretre raszterizál, és C fejlécet vagy bináris fájlt ír. Futás közben nincs TrueType. A felhasznált font
+  licencét a játéknak kell rendeznie; a beépítettek a saját rajzaink.
+
+### 5.3 Szöveg rajzolása
+
+- Körvonal (1 px, a HUD-hoz) és árnyék, a mostani árnyék mintájára.
+- Igazítás (bal, közép, jobb) és tördelés megadott szélességre, szóhatáron.
+- `r3_ui_text_size` szélességet és magasságot ad, tördeléssel együtt.
+
+## 6. Képek és skinek
+
+**Új R3DSR-függvény** (a backendhez kell, de önmagában is hasznos):
+
+```c
+/* A texture egy téglalapja (sx, sy, sw, sh texelben) a képernyő téglalapjára (x, y, w, h) nyújtva, legközelebbi
+   texellel, a textúra alphájával és tint színezéssel; mélységteszt nélkül, mint az r3_fill_rect. */
+void r3_draw_image(r3_context *ctx, const r3_texture *texture, int sx, int sy, int sw, int sh,
+                   int x, int y, int w, int h, uint16_t tint, uint8_t alpha);
+```
+
+- **Kép widget:** `r3_ui_image(ui, &icon, w, h)`; gombon ikon és szöveg (`r3_ui_button_icon`).
+- **9-szeletes keret:** egy kép és a négy margó; a sarkok nem nyúlnak, az oldalak és a közép igen. Panel, gomb és
+  csúszka háttere is lehet ilyen.
+- **Skin = stílus + képek:** az `r3_ui_style` kap opcionális képeket állapotonként (alap, kiemelt, megnyomott,
+  fókuszált, tiltott). Ha nincs kép, marad a mostani színes téglalap, így a beépített kinézet változatlan.
+- **Gombikonok gamepadhoz** („A: Kiválaszt, B: Vissza”): a játék adja a képeket, a UI kirajzolja a képernyő
+  alján (5. fázis).
+
+## 7. Elrendezés
+
+- **Virtuális felbontás:** a UI egy tervezési felbontásban gondolkodik (pl. 640x360), és egész számú skálával
+  kerül a képre. Egy 1920x1080-as képen ez 3×. Ha a kép nem osztható, a maradék szegély lesz.
+- **Horgonyok a HUD-hoz:** kilenc pont (bal felső, felső közép, …, jobb alsó) és egy eltolás. Ezekhez képest
+  van egy **biztonsági sáv** (alapból 5%), hogy TV-n se lógjon le semmi.
+- **Sorok és oszlopok:** `r3_ui_row(ui, n, widths)` – n widget egymás mellett, a szélesség pixelben vagy
+  arányban (negatív = a maradék része). `r3_ui_grid(ui, columns, cell_w, cell_h)` rácshoz (pályaválasztó,
+  tárgylista).
+- **Igazítás** a cellán belül, és **térköz** a stílusból.
+- **Automatikus méret:** a panel magassága a mostanihoz hasonlóan az előző frame-ből jön, de az ID szerinti tábla
+  méretét a hívó adja meg (8.3), és a betelése mérhető.
+
+## 8. Navigáció és bemenet (a játékok szíve)
+
+### 8.1 Bemenet: műveletek, nem billentyűk
+
+```c
+typedef struct {
+    int pointer_x, pointer_y, pointer_down, pointer_present; /* egér vagy érintés; present = 0: nincs mutató */
+    int scroll;                                              /* görgő vagy jobb kar, kattintásokban */
+    uint32_t pressed, held;  /* R3_UI_NAV_UP, _DOWN, _LEFT, _RIGHT, _CONFIRM, _CANCEL, _TAB_PREV, _TAB_NEXT bitjei */
+    float dt;                /* másodperc, az animációkhoz és az ismétléshez */
+} r3_ui_input;
+```
+
+- A játék köti össze a műveleteket a billentyűkkel és a gombokkal, így az átkötés is az ő dolga.
+- **Ismétlés:** a lenyomva tartott irány 0,4 s után 0,08 s-onként ismétel. Ezt a UI számolja `held` és `dt`
+  alapján, és mindkét érték állítható. A mostani „a platform alakítja az ismétlést nyomássá” szabály
+  megszűnik.
+
+### 8.2 Fókusz
+
+- **Térbeli navigáció:** a fókusz abba az irányba lép, amerre a legközelebbi widget van, az előző frame-ben
+  mért téglalapok alapján. Elsődlegesen az irányba eső távolság, másodlagosan az oldalirányú eltérés számít.
+  Sima listában ez ugyanaz, mint most a fel/le, rácsban viszont 2D-ben működik.
+- **Fókusz-hatókör:** egy képernyő vagy egy modális ablak a saját widgetjei között tartja a fókuszt.
+- **Alapértelmezett fókusz:** képernyőváltáskor egy megjelölt widget (`r3_ui_default_focus`), vagy az első.
+- **Visszatéréskor** a képernyő arra a widgetre teszi a fókuszt, amelyiken elhagyták („Beállítások → Vissza”
+  után a Beállítások gombon áll).
+- **Mutató és gamepad váltása:** ha az egér mozdul, eltűnik a fókuszkeret, és a mutató alatti widget lesz
+  kiemelve; ha irányt nyomnak, a keret visszajön. Ez a mostani `navigating` továbbvitele.
+
+### 8.3 Azonosítók és tárolt állapot
+
+- **ID-verem:** `r3_ui_push_id(ui, i)` / `r3_ui_pop_id(ui)` listákhoz, így 50 „Eldob” gomb is megkülönböztethető.
+- **Fordítás és ID szétválasztása:** egy lefordított címke változik, az ID-nek nem szabad. A `##` megmarad, és
+  jön mellé egy `r3_ui_id("start")` forma, amivel a címke szabadon cserélhető.
+- **Állapottábla:** a hívó ad egy `r3_ui_slot slots[N]` tömböt (ID → néhány float: animáció, görgetés). Ami egy
+  frame-ben nem szerepelt, annak a helye felszabadul. Ha a tábla betelik, az animáció kimarad, de nem hibázik,
+  és `stats.dropped_slots` nő.
+
+## 9. Widgetek játékokhoz
+
+| Widget | Mire | Fázis |
+|---|---|---|
+| Gomb ikonnal | Menüpontok | 4 |
+| Kapcsoló | Be/ki beállítások (a mostani jelölőnégyzet) | 3 |
+| Csúszka egész lépéssel | Hangerő 0–10, nehézség | 3 |
+| Választó (`◀ érték ▶`) | Felbontás, nyelv, nehézség: balra/jobbra lapoz egy listán. A konzolos menük alapeleme | 3 |
+| Görgethető lista | Mentések, pályák; a fókusz követése görgetéssel | 3 |
+| Fülek | Beállítások (Kép / Hang / Irányítás), `TAB_PREV` / `TAB_NEXT` (vállgombok) | 3 |
+| Modális ablak | „Biztosan kilépsz?”; elkapja a fókuszt és a `CANCEL`-t | 3 |
+| Képernyő-verem | `r3_ui_screen_push/pop`; a `CANCEL` alapból visszalép | 3 |
+| Leírássor | A fókuszált elem rövid leírása a menü alján | 3 |
+| Billentyű-átkötés | Egy gomb, ami a következő lenyomást várja; a játék adja a nevet | 5 |
+| Sáv (HUD) | Életerő, kitartás; opcionálisan egy késleltetett „sérülés” szakasszal | 5 |
+| Ikon számlálóval | Lőszer, pénz, tárgyak | 5 |
+| Értesítések | Rövid üzenetek sorban, kiúszással | 5 |
+| Gombsúgó | „A: Kiválaszt  B: Vissza” a képernyő alján, a játék ikonjaival | 5 |
+
+## 10. Animáció és események
+
+- **Animáció:** a kiemelés áttűnése, a megnyomás „rugója”, a képernyőváltás csúszása, az értesítések ki- és
+  beúszása. Mind `dt` alapú, az állapottáblában (8.3), és kikapcsolható (`style.animations = 0`), hogy a tesztek
+  és a lassú gépek egyszerűek maradjanak.
+- **Eseménylista:** a frame végén a UI felsorolja, mi történt: fókusz lépett, megnyomtak valamit, érték változott,
+  visszaléptek, hiba történt (pl. nem lehet tovább görgetni). A játék ebből szólaltat meg hangokat. Ez a
+  természetes kapcsolat az A3DSR-rel: menühang a mixerből, nem a UI-ból. A UI maga nem ad ki hangot.
+
+## 11. Tesztelés
+
+- **Parancslista-tesztek:** adott bemenetsorozatra pontosan ezeket a parancsokat várjuk. Gyorsak, és rajzolás
+  nélkül futnak.
+- **Navigációs tesztek:** rács, lista, modális ablak és képernyő-verem végiglépkedése irányokkal; a fókusz
+  sosem kerülhet láthatatlan vagy letiltott widgetre.
+- **Font-tesztek:** UTF-8 dekódolás (hibás bájtok is), minden beépített karakter megvan, a mért szélesség
+  egyezik a kirajzolttal.
+- **Pixeltesztek az R3DSR backenddel:** a mostani `test_ui.c` mintájára, és a 0. fázis bájtpontos egyezése.
+- **Robusztussági teszt:** véletlen bemenet sok ezer frame-en át, kis parancslistával és táblával. Nem írhat túl,
+  és nem akadhat el; a `test_robustness.c` mintájára.
+
+## 12. Nyitott kérdések (döntés kell a munka előtt)
+
+1. **Név és előtag.** Amíg az R3DSR-ben van, `r3_ui_`. Ha önálló termék lesz, saját név és előtag kell; ezt jobb
+   a 6. fázis előtt eldönteni, mert később minden felhasználót érint.
+2. **Színformátum.** Csak RGB565, vagy legyen RGBA8888 backend is? Ha a UI más rendererrel is menjen (GPU,
+   asztali alkalmazás), a 32 bites szín hasznos, és a parancsban elfér.
+3. **Célgépek.** A legkisebb gép (pl. 32 bites ARM 320x240-en) határozza meg a parancslista és a fontok
+   méretkeretét.
+4. **Érintés.** Kell-e (mobil, kézi konzol)? Ha igen, a görgetés húzással és a nagyobb érintési felület a 3.
+   fázisba kerül.
+5. **Beépített fontok.** Elég a 5x8 és egy 8x12 saját rajzolású, vagy kell egy nagyobb, simított font is? Ha
+   igen, licencmentes forrásból kell raszterizálni.
+
+## 13. Fázisok
+
+Minden fázis végén: a négy felhasználó átvive, a tesztek zöldek, és az R3DSR kézikönyv UI-fejezete frissítve.
+
+| Fázis | Tartalom | Kész, ha |
+|---|---|---|
+| **0. Parancslista** | A mag parancslistát ír, az R3DSR backend rajzol; a régi API változatlan | A demók és a tesztek képe bájtra egyezik a mostanival |
+| **1. Szöveg** | UTF-8, fontformátum, változó szélesség, ékezetes beépített fontok, igazítás, tördelés, körvonal | „Beállítások”, „Kilépés”, „Hangerő: 80%” helyesen jelenik meg két méretben |
+| **2. Elrendezés** | Virtuális felbontás, horgonyok, biztonsági sáv, sor, rács, ID-verem, állapottábla | Egy 640x360-ra tervezett menü 1920x1080-on 3×-os, élesen |
+| **3. Menük gamepaddal** | Új bemenet, ismétlés, térbeli fókusz, képernyő-verem, modális ablak, fülek, választó, lista görgetéssel, leírássor | Egy teljes menü (Fő → Beállítások → fülek → vissza, kilépés megerősítéssel) végigjárható csak gamepaddal |
+| **4. Képek és skinek** | `r3_draw_image` az R3DSR-ben, kép widget, ikonos gomb, 9-szeletes keretek, skin a stílusban | A showcase menüje saját skinnel, a beépített kinézet változatlan |
+| **5. HUD és élet** | Sávok, ikon számlálóval, értesítések, gombsúgó, billentyű-átkötés, animációk, eseménylista | A Win32 showcase-ben HUD és hangos menü (A3DSR) |
+| **6. Önállóság** | A mag fordul R3DSR nélkül (egy sima framebuffer-backenddel); döntés a külön repóról | Egy példa, ami R3DSR nélkül rajzol egy menüt |
+
+Utána, alkalmazásokhoz: szövegbevitel (kurzor, kijelölés, vágólap a platformrétegen át), táblázat, fa nézet,
+menüsor, DPI. Ezekhez a parancslista, a font és a fókusz már kész lesz.
+
+## 14. Kockázatok
+
+- **A 0. fázis bájtpontossága:** ha a régi rajzolás sorrendje és a parancslista nem pontosan egyezik, a képek
+  eltérnek. Ezért ez az első lépés, a legkisebb változással.
+- **A térbeli navigáció furcsa elrendezésekben:** átfedő vagy nagyon eltérő méretű widgeteknél. Erre kell egy
+  kézi felülbírálás (`r3_ui_nav_next(ui, irány, id)`).
+- **API-változások a négy felhasználóban:** minden törő változás a demókban is átvezetendő, különben szétcsúsznak
+  a repók.
+- **Teljesítmény:** a parancslista egy plusz lépés. A mostani UI költségét még nem mértem; a 0. fázis előtt és
+  után is mérni kell a showcase-ben, 200 frame átlagával, mint az élsimításnál.
