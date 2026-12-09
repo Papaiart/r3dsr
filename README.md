@@ -38,7 +38,8 @@ are compiled and run, and figures the engine drew itself.
   focus that moves to the nearest widget, held directions that repeat, a stack of screens that CANCEL goes back
   through) or with the mouse; laid out in rows and grids, in a design resolution drawn sharp at a whole multiple
   of it, with HUD anchors inside a TV safe area; skinned with nine-slice frames from a texture, with pictures
-  and icon buttons
+  and icon buttons; key bindings; a HUD of bars that show what was just lost, counters, notices and button hints;
+  a list of what happened each frame for the game's menu sounds; animations, off unless asked for
 - Optional loaders: **Wavefront OBJ + MTL**, **Quake `.map`** (Quake, Quake 2/3, Valve 220) and **IQM** with
   skeletal animation; endian- and alignment-safe, and fuzzed
 
@@ -489,6 +490,32 @@ r3_draw_image(&ctx, &atlas, 8, 32, 8, 8, 100, 50, 32, 32, 0xFFFF, 255);   /* the
 ![The pause menu in a skin of its own: stone and brass frames, ember-coloured slider fills, a gold focus ring,
 ticks and icons from a 64 x 64 texture](docs/images/ui_skin.png)
 
+For the HUD, `r3_ui_bar` fills a bar and, given a key, leaves what it just lost in `style.trail` for half a second
+before it drains (the damage a health bar shows); `r3_ui_counter` puts an icon before a number; `r3_ui_notify`
+queues a notice that `r3_ui_notices` shows for three seconds at a point of the safe area; `r3_ui_hints` draws a line
+of button hints. `r3_ui_binding` is a key binding that, chosen, waits for the next key the game sees. The UI plays
+no sound itself: each frame it lists what happened (`ui.events`: the focus moved, the mouse came onto a widget, a
+press, a change, back, an action that did nothing), and `r3_ui_event_count` asks for one kind. With
+`style.animations = 1` widgets fade in and out under the focus, flash when pressed, screens slide in and notices
+slide out; off, the default, every frame is what the input made it.
+
+```c
+if (r3_ui_binding(&ui, "Jump", key_name(keys.jump)))  /* inside a panel; 1 while it waits */
+    if (key_pressed) { keys.jump = key_pressed; r3_ui_binding_done(&ui); }
+/* the HUD, after the panels */
+r3_ui_bar(&ui, "health", 8, 8, 100, 6, hp / 100.0f, r3_rgb565(220, 50, 40));
+r3_ui_counter(&ui, &coin, 632, 8, R3_UI_RIGHT, "x %d", coins);
+if (picked_up) r3_ui_notify(&ui, "Picked up %d coins", picked_up);
+r3_ui_notices(&ui, R3_UI_TOP_CENTER, 0, 0, 110);
+r3_ui_hints(&ui, hints, 2, R3_UI_BOTTOM_CENTER, 0, 0);   /* { icon, key, text }: { &a_button, NULL, "Change" } */
+r3_ui_end(&ui);
+if (r3_ui_event_count(&ui, R3_UI_EVENT_PRESS)) play(click);
+if (r3_ui_event_count(&ui, R3_UI_EVENT_BLOCKED)) play(knock);
+```
+
+![A HUD over the key bindings: a health bar with the damage just taken still pale, a stamina bar, two notices,
+counters with icons, one binding waiting for its key, and button hints](docs/images/ui_hud.png)
+
 ## Loading models
 
 Every loader reads a memory buffer, reports failures in `r3_load_params.error` and returns geometry in engine
@@ -546,7 +573,7 @@ faster step by step, the Win32 demo by resolution, and the eleven ideas tried, k
 
 ## Tests
 
-`ctest` runs fourteen programs: the loaders against real exporter files plus fuzzing, blending and particles,
+`ctest` runs fifteen programs: the loaders against real exporter files plus fuzzing, blending and particles,
 normal mapping against plain Lambert, mipmap building and which level each surface reads, bilinear filtering
 where a texture is magnified and nowhere else, fog in every blend mode
 and across a slanted wall, the pixels of lines and wireframes with their clipping and depth tests, edge
@@ -555,7 +582,9 @@ and thousands of meshes under random matrices drawn with and without their bound
 drawn in bands against the same scene drawn whole, every UI widget by mouse and by keys, the fonts and text setting,
 a 640 x 360 menu drawn at 1920 x 1080 against the same menu at 1x, and a whole menu (settings with tabs, a
 scrolling list, back, quitting through a confirmation window) walked with nothing but gamepad actions, and images
-against the texel each pixel should read, with skinned menus drawn in bands. Their expected values are worked
+against the texel each pixel should read, with skinned menus drawn in bands, and the HUD: the events of each
+action, bars and their trail frame by frame, notices, hints, key bindings, animations against the same frames
+without them, and thousands of random frames. Their expected values are worked
 out by hand, not recorded from the renderer, and each test was checked by breaking the code it guards. To check
 the IQM conventions against the IQM project's own sample, download `mrfixit.iqm` from the
 [IQM repository](https://github.com/lsalzman/iqm/tree/master/demo) and configure with

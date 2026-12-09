@@ -7,8 +7,9 @@
 
 /*
  * Immediate-mode UI for R3DSR: text, panels, buttons, checkboxes, sliders, choices, tabs, scrolling lists, modal
- * windows and a stack of screens, drawn into the context's colour buffer after the 3D scene. Nothing is allocated:
- * the widgets are called every frame and answer at once.
+ * windows, a stack of screens and key bindings, and for a HUD bars, counters, notices and button hints; drawn into
+ * the context's colour buffer after the 3D scene. Nothing is allocated: the widgets are called every frame and
+ * answer at once.
  *
  *   r3_ui_begin(&ui, &input);
  *   r3_ui_panel_begin(&ui, "Options", 20, 20, 160, 0);
@@ -39,6 +40,10 @@
  * Drawing at once or recording: by default every widget draws into the context as it is called. Given a command
  * list (r3_ui_record), the widgets write drawing commands into it instead, and r3_ui_render draws them - the same
  * pixels, but whenever and as often as you like: after the 3D scene, or once per band on several threads.
+ *
+ * Sound: the UI plays none. After r3_ui_end, ui.events lists what happened in the frame (the focus moved, a button
+ * was pressed, a value changed, CANCEL went back, an action could do nothing), for the game to play its sounds by.
+ * Animations (style.animations = 1) are off by default, so that every frame is what the input made it.
  */
 
 #include "r3dsr.h"
@@ -132,6 +137,10 @@ typedef struct {
     const r3_ui_font *font, *title_font; /* widgets and free text; panel titles. NULL: r3_ui_font_small */
     r3_ui_align label_align; /* of r3_ui_label in its line or cell */
     const r3_ui_skin *skin;  /* NULL: colours only */
+    uint16_t trail;          /* r3_ui_bar: what was just lost, until it drains away */
+    /* 1: a widget lighting up fades in and out (0.1 s), a pressed one flashes, the panels of a new screen slide in
+       (0.2 s), notices slide in and out. 0 (the default): none; every frame is what the input made it. */
+    int animations;
 } r3_ui_style;
 
 /* How r3_ui_print sets text. All zeros is a valid start: the style's font at the UI's scale, black, left
@@ -175,6 +184,30 @@ typedef struct {
     float value[4];     /* for animations and scrolling (later phases) */
 } r3_ui_slot;
 
+/* What happened in a frame, for the game's sounds: ui.events after r3_ui_end. */
+typedef enum {
+    R3_UI_EVENT_FOCUS,   /* the keys or the pad moved the focus to another widget */
+    R3_UI_EVENT_HOVER,   /* the mouse came onto another widget */
+    R3_UI_EVENT_PRESS,   /* a button was pressed; a key binding began to wait */
+    R3_UI_EVENT_CHANGE,  /* a checkbox, slider, choice, tab or key binding changed */
+    R3_UI_EVENT_BACK,    /* CANCEL closed a window, went back a screen or stopped a key binding waiting */
+    R3_UI_EVENT_BLOCKED  /* an action that did nothing: a slider or choice at its end, a direction with nowhere to
+                            go, CANCEL on the first screen */
+} r3_ui_event_type;
+
+typedef struct {
+    uint32_t type;      /* r3_ui_event_type */
+    uint32_t id;        /* the widget's ID; 0 for tabs, and for CANCEL the window or nothing */
+} r3_ui_event;
+
+/* A button hint of r3_ui_hints: the game's picture of the button (icon), or else a key's name in a box, then what
+   it does. */
+typedef struct {
+    const r3_ui_picture *icon;
+    const char *key;
+    const char *text;
+} r3_ui_hint;
+
 /* The nine points of r3_ui_anchor: the row is anchor / 3, the column anchor % 3. */
 typedef enum {
     R3_UI_TOP_LEFT, R3_UI_TOP_CENTER, R3_UI_TOP_RIGHT,
@@ -189,6 +222,9 @@ typedef enum {
 #define R3_UI_MAX_FOCUSABLE 128 /* widgets a frame the focus can reach; past that, counted in dropped_focusables */
 #define R3_UI_SCREEN_DEPTH 8    /* r3_ui_screen_push levels; deeper pushes replace the top */
 #define R3_UI_DESCRIPTION_BYTES 256 /* the longest r3_ui_describe text kept, the terminating zero included */
+#define R3_UI_MAX_EVENTS 16     /* a frame's events; past that, counted in dropped_events */
+#define R3_UI_MAX_NOTICES 4     /* notices shown at once; a fifth pushes the oldest out */
+#define R3_UI_NOTICE_BYTES 96   /* the longest notice kept, the terminating zero included */
 
 /* A widget the focus can move to, as the frame placed it: in buffer pixels. */
 typedef struct {
@@ -257,11 +293,32 @@ typedef struct {
     char *text;
     uint32_t text_count, text_capacity;
     int dropped_commands;  /* this frame's commands that did not fit, in either list */
+    /* what happened this frame, filled from r3_ui_begin to r3_ui_end */
+    r3_ui_event events[R3_UI_MAX_EVENTS];
+    int event_count, dropped_events;
+    float dt;              /* input.dt, made safe: 0 for NaN, negative or absurd values */
+    uint32_t hover_now, hover_last; /* the widget under the mouse this frame and last */
+    /* animations: the widget lit (fading in) and the one before it (fading out), a flash, the screen's slide */
+    uint32_t lit_now, lit_id, faded_id, flash_id;
+    float lit_level, faded_level, flash, slide;
+    int slide_dir;
+    /* notices (r3_ui_notify): the oldest first, each shown for notice_time seconds (3) */
+    struct { char text[R3_UI_NOTICE_BYTES]; float age; } notices[R3_UI_MAX_NOTICES];
+    int notice_count;
+    float notice_time;
+    /* r3_ui_bar: what was lost stays trail_delay seconds (0.5), then drains at trail_speed (0.6 of the bar) a second */
+    float trail_delay, trail_speed;
+    /* the key binding waiting for a key, and the frame it began in */
+    uint32_t binding, binding_frame;
+    int binding_seen;
 } r3_ui;
 
 void r3_ui_init(r3_ui *ui, r3_context *ctx, int scale);
 void r3_ui_begin(r3_ui *ui, const r3_ui_input *input);
 void r3_ui_end(r3_ui *ui);
+
+/* How many of this frame's events (ui.events, after r3_ui_end) are of `type`. */
+int r3_ui_event_count(const r3_ui *ui, r3_ui_event_type type);
 
 /* ---- layout ---- */
 
@@ -354,6 +411,11 @@ void r3_ui_progress(r3_ui *ui, float fraction);
    keeps it in proportion. Narrowed to the line if wider; placed in it as style.label_align says. */
 void r3_ui_image(r3_ui *ui, const r3_ui_picture *picture, int width, int height);
 void r3_ui_separator(r3_ui *ui);
+/* A key binding: label on the left, key_name on the right. CONFIRM or a click makes it wait for a key (it shows
+   "..." and the UI takes no actions); from the next frame on it returns 1 while it waits, and the game gives it
+   the next key or button it sees: set the binding, then r3_ui_binding_done. CANCEL or a click stops the wait. */
+int r3_ui_binding(r3_ui *ui, const char *label, const char *key_name);
+void r3_ui_binding_done(r3_ui *ui);
 
 /* Free text anywhere (HUD), x and y its top left corner in UI pixels, with a one-pixel shadow when style.text_shadow differs
    from the colour. "\n" starts a new line; the formatted text is cut at R3_UI_FORMAT_BYTES - 1 bytes. */
@@ -365,6 +427,23 @@ void r3_ui_print(r3_ui *ui, int x, int y, const r3_ui_text_style *style, const c
    r3_ui_image). tint multiplies the picture's colours: 0xFFFF leaves them. */
 void r3_ui_draw_picture(r3_ui *ui, const r3_ui_picture *picture, int x, int y, int width, int height, uint16_t tint);
 void r3_ui_draw_frame(r3_ui *ui, const r3_ui_frame *frame, int x, int y, int width, int height);
+
+/* ---- HUD ---- */
+
+/* A bar at x, y, width x height UI pixels, filled `fraction` (0..1) in `color` on style.widget (the skin's widget
+   frame, the fill inside its edges). Given a key, what the fraction loses stays in style.trail for a moment and
+   then drains (ui.trail_delay, trail_speed); what it gains shows at once. NULL: no trail. */
+void r3_ui_bar(r3_ui *ui, const char *key, int x, int y, int width, int height, float fraction, uint16_t color);
+/* An icon and a text after it ("x 24"), at x, y in UI pixels: x is its left edge, its middle or its right edge as
+   align says. Returns its width in UI pixels. The icon may be NULL. */
+int r3_ui_counter(r3_ui *ui, const r3_ui_picture *icon, int x, int y, r3_ui_align align, const char *format, ...);
+/* A notice, shown for ui.notice_time seconds by r3_ui_notices; a fifth pushes the oldest out. */
+void r3_ui_notify(r3_ui *ui, const char *format, ...);
+/* The notices, each in a box `width` UI pixels wide, stacked from a point of the safe area (moved by dx, dy, as
+   r3_ui_anchor does) away from its edge. */
+void r3_ui_notices(r3_ui *ui, r3_ui_anchor_point point, int dx, int dy, int width);
+/* A line of button hints ("A Choose   B Back") at a point of the safe area, moved by dx, dy. */
+void r3_ui_hints(r3_ui *ui, const r3_ui_hint *hints, int count, r3_ui_anchor_point point, int dx, int dy);
 
 /* The size r3_ui_print gives text, in UI pixels (the edge not counted): the widest line, to the right edge of its last ink,
    and the lines times the line height. */

@@ -9,7 +9,7 @@ képernyőkkel, képek és skinek, végül HUD-elemek és animációk. Minden f�
 tesztek zöldek. Külön repóba akkor költözik, amikor már R3DSR nélkül is fordul és az API stabil (6. fázis).
 
 **Állapot:** a 0. fázis (parancslista), az 1. fázis (szöveg), a 2. fázis (elrendezés), a 3. fázis (menük
-gamepaddal) és a 4. fázis (képek és skinek) kész, a többi terv.
+gamepaddal), a 4. fázis (képek és skinek) és az 5. fázis (HUD és élet) kész, a 6. terv.
 A 12. fejezet nyitott kérdéseit az adott fázis előtt kell eldönteni.
 
 ## 1. Cél és hatókör
@@ -385,11 +385,11 @@ beépített tábla 16 hely; most a panelmagasság használja. Az eredeti terv:
 | Modális ablak | „Biztosan kilépsz?”; elkapja a fókuszt és a `CANCEL`-t | 3 ✔ |
 | Képernyő-verem | `r3_ui_screen_push/pop`; a `CANCEL` alapból visszalép | 3 ✔ |
 | Leírássor | A fókuszált elem rövid leírása a menü alján (`r3_ui_describe`, `r3_ui_description`) | 3 ✔ |
-| Billentyű-átkötés | Egy gomb, ami a következő lenyomást várja; a játék adja a nevet | 5 |
-| Sáv (HUD) | Életerő, kitartás; opcionálisan egy késleltetett „sérülés” szakasszal | 5 |
-| Ikon számlálóval | Lőszer, pénz, tárgyak | 5 |
-| Értesítések | Rövid üzenetek sorban, kiúszással | 5 |
-| Gombsúgó | „A: Kiválaszt  B: Vissza” a képernyő alján, a játék ikonjaival | 5 |
+| Billentyű-átkötés | Egy gomb, ami a következő lenyomást várja; a játék adja a nevet (`r3_ui_binding`) | 5 ✔ |
+| Sáv (HUD) | Életerő, kitartás; opcionálisan egy késleltetett „sérülés” szakasszal (`r3_ui_bar`) | 5 ✔ |
+| Ikon számlálóval | Lőszer, pénz, tárgyak (`r3_ui_counter`) | 5 ✔ |
+| Értesítések | Rövid üzenetek sorban, kiúszással (`r3_ui_notify`, `r3_ui_notices`) | 5 ✔ |
+| Gombsúgó | „A: Kiválaszt  B: Vissza” a képernyő alján, a játék ikonjaival (`r3_ui_hints`) | 5 ✔ |
 
 ## 10. Animáció és események
 
@@ -399,6 +399,45 @@ beépített tábla 16 hely; most a panelmagasság használja. Az eredeti terv:
 - **Eseménylista:** a frame végén a UI felsorolja, mi történt: fókusz lépett, megnyomtak valamit, érték változott,
   visszaléptek, hiba történt (pl. nem lehet tovább görgetni). A játék ebből szólaltat meg hangokat. Ez a
   természetes kapcsolat az A3DSR-rel: menühang a mixerből, nem a UI-ból. A UI maga nem ad ki hangot.
+
+*Az 5. fázisban elkészült így:*
+
+- **Eseménylista:** `ui.events` (`{ type, id }`, legfeljebb `R3_UI_MAX_EVENTS` = 16 egy frame-ben, a többi a
+  `dropped_events`-ben számolva), az `r3_ui_begin` üríti, az `r3_ui_end` után teljes. Fajtái: `FOCUS` (a
+  billentyűk vagy a pad másik widgetre vitték a fókuszt), `HOVER` (az egér másik widgetre ért), `PRESS` (gomb;
+  billentyű-átkötés várni kezd), `CHANGE` (jelölőnégyzet, csúszka, választó, fül, átkötés), `BACK` (`CANCEL`
+  bezárt egy ablakot, visszalépett egy képernyőt vagy leállította a várakozást) és `BLOCKED` (egy művelet, ami
+  semmit sem tett: csúszka vagy választó a végén, irány, amerre nincs widget, `CANCEL` az első képernyőn). Az
+  `r3_ui_event_count(ui, type)` megszámolja az egyfajtájúakat; a hangok ritkítása (pl. húzott csúszka) a játéké.
+- **Animációk:** `style.animations`, alapból 0: így minden frame az, amit a bemenet csinált, és a beépített
+  kinézet bájtra a régi. 1-nél a kiemelés (egér vagy fókusz) 0,1 s alatt tűnik át a widget és a kiemelt színe
+  között, és ugyanígy vissza; a megnyomott widget 0,2 s alatt elhalványuló villanást kap (a „rugó” helyett, ami
+  egy 565-ös pixelfontnál alig látszana); képernyőváltáskor a panelek 0,2 s alatt csúsznak be az irány szerint
+  (modális ablak nem); az értesítések a szélük felé csúsznak ki. Mind `input.dt` alapú. Az állapot a `r3_ui`-ban
+  van (egy kiemelt és egy halványuló widget), nem az állapottáblában, mert egyszerre csak egy-egy van belőlük.
+- **Sáv:** `r3_ui_bar(ui, key, x, y, w, h, fraction, color)` a `style.widget` (vagy a skin widget-kerete) alapon;
+  kulccsal az elvesztett rész `style.trail` színnel `ui.trail_delay` (0,5 s) ideig marad, aztán `trail_speed`
+  (a sáv 0,6-a másodpercenként) sebességgel fogy; ami nő, rögtön látszik, és egy újabb veszteség újraindítja a
+  várakozást. A nyom az állapottáblában van, a kulcs ID-je alatt.
+- **Számláló:** `r3_ui_counter(ui, icon, x, y, align, format, ...)`: ikon, köz, árnyékos szöveg; az igazítás a
+  bal szél, a közép vagy a jobb szél; a szélességét adja vissza.
+- **Értesítések:** `r3_ui_notify` sorba tesz egyet (legfeljebb 4, egy ötödik kitolja a legrégebbit, 96 bájt),
+  `r3_ui_notices(ui, point, dx, dy, width)` a biztonsági sáv egy pontjától a széltől befelé rakja őket
+  dobozokba, `ui.notice_time` (3 s) ideig.
+- **Gombsúgó:** `r3_ui_hint { icon, key, text }`: ikon vagy egy kis dobozba írt billentyűnév, utána a szöveg;
+  `r3_ui_hints(ui, hints, n, point, dx, dy)` egy sorban, a biztonsági sáv egy pontján.
+- **Billentyű-átkötés:** `r3_ui_binding(ui, label, key_name)`: címke balra, a billentyű neve jobbra. `CONFIRM`
+  vagy kattintás várakoztatja (a név helyén „…”, a UI ezalatt nem vesz műveletet, és az egér sem kattint); a
+  következő frame-től 1-et ad, amíg vár, és a játék az első billentyűt vagy gombot, amit lát, beállítja, majd
+  `r3_ui_binding_done`. Az indító billentyű nem kötődik be. `CANCEL` vagy kattintás leállítja (`BACK`), és ha a
+  widget egy frame-ben nem hívódik meg, a várakozás magától megszűnik.
+- **Teszt:** `tests/test_hud.c` (74 ellenőrzés): az események minden művelethez, az animációk nélkül hat frame
+  bájtra azonos bármilyen `dt`-vel, az áttűnés, a villanás és a csúszás lépésenként, a sáv és a nyoma frame-ről
+  frame-re (fogyás, növekedés, újraindulás), számláló, értesítések minden ponton, súgó, átkötés, felvett és
+  közvetlen rajzolás két sávban (sima és skinnelt, animációval), 3000 véletlen frame. A képernyőkép a
+  `ui_hud.bmp`. Az A3DSR showcase-ében a panelek hangja az eseménylistából jön (két saját forrás, a hallgatóhoz
+  kötve, csillapítás és zengés nélkül), fent HUD számolja a testeket és a hangokat, alatta értesítések, lent
+  gombsúgók.
 
 ## 11. Tesztelés
 
@@ -436,7 +475,7 @@ Minden fázis végén: a négy felhasználó átvive, a tesztek zöldek, és az 
 | **2. Elrendezés** ✔ | Virtuális felbontás, horgonyok, biztonsági sáv, sor, rács, ID-verem, állapottábla | Egy 640x360-ra tervezett menü 1920x1080-on 3×-os, élesen |
 | **3. Menük gamepaddal** ✔ | Új bemenet, ismétlés, térbeli fókusz, képernyő-verem, modális ablak, fülek, választó, lista görgetéssel, leírássor | Egy teljes menü (Fő → Beállítások → fülek → vissza, kilépés megerősítéssel) végigjárható csak gamepaddal |
 | **4. Képek és skinek** ✔ | `r3_draw_image` az R3DSR-ben, kép widget, ikonos gomb, 9-szeletes keretek, skin a stílusban | A showcase menüje saját skinnel, a beépített kinézet változatlan |
-| **5. HUD és élet** | Sávok, ikon számlálóval, értesítések, gombsúgó, billentyű-átkötés, animációk, eseménylista | A Win32 showcase-ben HUD és hangos menü (A3DSR) |
+| **5. HUD és élet** ✔ | Sávok, ikon számlálóval, értesítések, gombsúgó, billentyű-átkötés, animációk, eseménylista | A Win32 showcase-ben HUD és hangos menü (A3DSR) |
 | **6. Önállóság** | A mag fordul R3DSR nélkül (egy sima framebuffer-backenddel); döntés a külön repóról | Egy példa, ami R3DSR nélkül rajzol egy menüt |
 
 Utána, alkalmazásokhoz: szövegbevitel (kurzor, kijelölés, vágólap a platformrétegen át), táblázat, fa nézet,
