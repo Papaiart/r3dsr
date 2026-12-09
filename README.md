@@ -13,7 +13,7 @@ R3DSR draws into a 16-bit colour buffer that you own and copy to the screen howe
 allocates nothing, does no I/O and needs only the C standard library, so the same code runs on a PC, in a
 browser, on a handheld, a microcontroller with an FPU or a homebrew console ([docs/platforms.md](docs/platforms.md)).
 
-The [programmer's manual](docs/manual/r3dsr_manual.pdf) (PDF, 47 pages) explains every feature, with examples that
+The [programmer's manual](docs/manual/r3dsr_manual.pdf) (PDF, 58 pages) explains every feature, with examples that
 are compiled and run, and figures the engine drew itself.
 
 ## Features
@@ -33,17 +33,12 @@ are compiled and run, and figures the engine drew itself.
   angles, and 2D lines; 2D images, stretched, tinted and blended
 - Edge anti-aliasing for a few percent of the frame: silhouettes and creases blended by the exact coverage of each
   edge pixel, while textures stay sharp
-- An immediate-mode UI: panels, buttons, checkboxes, sliders, choices, tabs, scrolling lists, confirmation windows
-  and HUD text, in UTF-8 with two built-in fonts that have the accents; whole menus work with a gamepad alone (a
-  focus that moves to the nearest widget, held directions that repeat, a stack of screens that CANCEL goes back
-  through) or with the mouse; laid out in rows and grids, in a design resolution drawn sharp at a whole multiple
-  of it, with HUD anchors inside a TV safe area; skinned with nine-slice frames from a texture, with pictures
-  and icon buttons; key bindings; a HUD of bars that show what was just lost, counters, notices and button hints;
-  a list of what happened each frame for the game's menu sounds; animations, off unless asked for
+- A UI for menus and a HUD: [UI3DSR](https://github.com/Papaiart/ui3dsr), a library of its own, draws over the
+  scene through its R3DSR backend (gamepad menus, UTF-8 pixel fonts with accents, skins, a HUD)
 - Optional loaders: **Wavefront OBJ + MTL**, **Quake `.map`** (Quake, Quake 2/3, Valve 220) and **IQM** with
   skeletal animation; endian- and alignment-safe, and fuzzed
 
-| Normal maps on the vertex lighting | The UI, driven with a gamepad |
+| Normal maps on the vertex lighting | The UI ([UI3DSR](https://github.com/Papaiart/ui3dsr)), driven with a gamepad |
 |---|---|
 | ![The same brick wall without and with normal maps](docs/images/normal_maps.png) | ![A pause menu with buttons, checkboxes, sliders and a progress bar over the scene](docs/images/ui.png) |
 
@@ -59,11 +54,15 @@ ctest --test-dir build -C Release --output-on-failure
 build/Release/r3dsr_showcase . build    # renders the pictures above into build/
 ```
 
+The showcase draws its captions and menus with UI3DSR, which CMake downloads the first time it configures (the
+commit set in `CMakeLists.txt`, checked against its hash); `-DFETCHCONTENT_SOURCE_DIR_UI3DSR=path/to/ui3dsr` uses
+a copy you have. The libraries and the tests need nothing but R3DSR.
+
 As a git submodule of your project:
 
 ```cmake
 add_subdirectory(r3dsr)
-target_link_libraries(my_game PRIVATE r3dsr::model) # renderer, UI, particles and loaders
+target_link_libraries(my_game PRIVATE r3dsr::model) # renderer, particles and loaders
 # or r3dsr::r3dsr for everything but the loaders (no allocation anywhere)
 ```
 
@@ -71,11 +70,10 @@ target_link_libraries(my_game PRIVATE r3dsr::model) # renderer, UI, particles an
 |---|---|
 | `r3dsr.h`, `r3dsr.c` | The renderer |
 | `r3dsr_particles.h`, `r3dsr_particles.c` | Particle emitters drawn as sprites |
-| `r3dsr_ui.h`, `r3dsr_ui.c`, `r3dsr_font.h` | The UI and its two fonts (`tools/font_art.py` holds the glyph art, `tools/make_font.py` writes `r3dsr_font.h` and turns TrueType fonts into headers) |
 | `r3dsr_model.h`, `r3dsr_model.c`, `r3dsr_obj.c`, `r3dsr_map.c`, `r3dsr_iqm.c` | Loaders and skinning (`r3dsr_model_internal.h` is private to them) |
 | `demo.c` | A benchmark: a lightmapped floor, two cubes and their shadows; prints ms per frame |
 | `examples/showcase.c` | The scene in the pictures |
-| `tests/` | Fourteen test programs, run by `ctest`; `tests/assets` holds the exporter files they check against |
+| `tests/` | Ten test programs, run by `ctest`; `tests/assets` holds the exporter files they check against |
 
 ## Drawing
 
@@ -385,136 +383,31 @@ not geometry and stay as the mipmaps leave them; things thinner than a pixel sta
 
 ## UI
 
-`r3dsr_ui.h` is an immediate-mode UI drawn after the 3D scene. Widgets are called every frame and answer at once;
-nothing is allocated.
+The UI is [UI3DSR](https://github.com/Papaiart/ui3dsr), a library of its own: an immediate-mode UI for games, with
+menus driven by a gamepad, UTF-8 pixel fonts with accents, layout at a design resolution, skins of nine-slice
+frames, and a HUD. It draws through a backend; its R3DSR backend draws into the context after the 3D scene,
+rectangles with `r3_fill_rect` and pictures with `r3_draw_image`, at once or recorded and drawn in bands.
 
 ```c
-r3_ui ui;
-r3_ui_init(&ui, &ctx, 2);                       /* scale 2: every font pixel 2 x 2 */
+#include "ui3dsr_r3dsr.h"                       /* link ui3dsr::r3dsr */
+ui3 ui;
+ui3_init_r3dsr(&ui, &ctx, 2);                   /* scale 2: every font pixel 2 x 2 */
 /* each frame, after drawing the scene: */
-r3_ui_begin(&ui, &input);                       /* the pointer, the wheel, the actions pressed and held, dt */
-r3_ui_panel_begin(&ui, "Options", 20, 20, 200, 0);
-if (r3_ui_button(&ui, "Resume")) paused = 0;
-r3_ui_checkbox(&ui, "Shadows", &shadows);
-r3_ui_slider(&ui, "Volume", &volume, 0.0f, 1.0f);
-r3_ui_panel_end(&ui);
-r3_ui_text(&ui, 4, 4, r3_rgb565(255, 230, 90), "%d fps", fps);
-r3_ui_end(&ui);
+ui3_begin(&ui, &input);                         /* the pointer, the wheel, the actions pressed and held, dt */
+ui3_panel_begin(&ui, "Options", 20, 20, 200, 0);
+if (ui3_button(&ui, "Resume")) paused = 0;
+ui3_checkbox(&ui, "Shadows", &shadows);
+ui3_slider(&ui, "Volume", &volume, 0.0f, 1.0f);
+ui3_panel_end(&ui);
+ui3_text(&ui, 4, 4, r3_rgb565(255, 230, 90), "%d fps", fps);
+ui3_end(&ui);
 ```
 
-The mouse clicks on release (press and release on the same widget). The game turns its keys and gamepad buttons
-into actions, `R3_UI_NAV_UP` ... `R3_UI_NAV_TAB_NEXT`, in `input.pressed` (this frame) and `input.held` (down);
-held directions repeat, after 0.4 s every 0.08 s. The directions move a focus to the nearest widget that way, in
-lines, grids and across panels, and wrap round; CONFIRM presses it; left and right change sliders, checkboxes and
-choices; the shoulders change tabs; CANCEL goes back. Moving the mouse hides the focus, and the next press only
-shows it again. Widgets are known by their label: `"Play##2"` shows "Play" but is a different button from
-`"Play##1"`. Colours, padding and panel transparency are in `ui.style`.
-
-Text is UTF-8, in two built-in pixel fonts (a small one, the default, and a large one for titles) with ASCII,
-Latin-1, Latin Extended-A, typographic quotes and dashes and the euro, so "Beállítások" and "Hangerő" come out
-as written. `r3_ui_print` sets text with a font, size, alignment, word wrapping and a shadow or outline;
-`tools/make_font.py --ttf` turns a TrueType font into another font header.
-
-A menu designed for one resolution is drawn at others with `r3_ui_virtual`: positions and sizes are then pixels
-of the design, put on the screen at the largest whole multiple that fits and centred, so a 640 x 360 menu is 3x
-on 1920 x 1080, every pixel sharp. `r3_ui_anchor` places HUD text at the corners and edges of the screen less a
-safe margin (5%, for TVs); `r3_ui_row` and `r3_ui_grid` set widgets side by side; `r3_ui_push_id` tells a list
-of same-labelled buttons apart.
-
-```c
-r3_ui_virtual(&ui, 640, 360);                   /* once: the design resolution */
-r3_ui_panel_begin(&ui, "Pályák", 220, 60, 200, 0);
-r3_ui_grid(&ui, 4, 0, 30);                      /* four to a line, 30 pixels high */
-for (int i = 0; i < 12; i++) {
-    r3_ui_push_id(&ui, i);
-    if (r3_ui_button(&ui, unlocked[i] ? names[i] : "Zárva")) start_level(i);
-    r3_ui_pop_id(&ui);
-}
-r3_ui_panel_end(&ui);
-```
-
-Menus of several screens keep them on a stack: `r3_ui_screen_push` opens one, CANCEL (or `r3_ui_screen_pop`)
-goes back to the one under it with the focus where it was left. A modal window, opened with `r3_ui_modal_open`,
-dims the screen behind it and keeps the focus and the mouse to itself until CANCEL or `r3_ui_modal_close`.
-`r3_ui_list_begin` scrolls what follows in a box, by the wheel or by following the focus; `r3_ui_describe` gives
-the next widget a line that `r3_ui_description` returns while it has the focus.
-
-```c
-switch (r3_ui_screen(&ui)) {                    /* r3_ui_screen_push(&ui, MAIN) once, at the start */
-case MAIN:
-    r3_ui_panel_begin(&ui, "Főmenü", 220, 90, 200, 0);
-    if (r3_ui_button(&ui, "Beállítások")) r3_ui_screen_push(&ui, SETTINGS);
-    if (r3_ui_button(&ui, "Kilépés")) r3_ui_modal_open(&ui, "Kilépés##quit");
-    r3_ui_panel_end(&ui);
-    break;
-case SETTINGS:
-    r3_ui_panel_begin(&ui, "Beállítások", 170, 30, 300, 0);
-    r3_ui_tabs(&ui, tabs, 3, &tab);
-    r3_ui_describe(&ui, "A kép felbontása");
-    r3_ui_choice(&ui, "Felbontás", resolutions, 3, &resolution);
-    r3_ui_slider_int(&ui, "Hangerő", &volume, 0, 10);
-    if (r3_ui_button(&ui, "Vissza")) r3_ui_screen_pop(&ui);
-    r3_ui_panel_end(&ui);
-    break;
-}
-if (r3_ui_modal_begin(&ui, "Kilépés##quit", 200)) {
-    r3_ui_label(&ui, "Biztosan kilépsz?");
-    r3_ui_row(&ui, 2, NULL);
-    if (r3_ui_button(&ui, "Igen")) quit = 1;
-    r3_ui_default_focus(&ui);                   /* the window opens on "Nem" */
-    if (r3_ui_button(&ui, "Nem")) r3_ui_modal_close(&ui);
-    r3_ui_modal_end(&ui);
-}
-```
-
-The look can come from a texture instead of the colours: `ui.style.skin` names the pictures, each a part of a
-texture (an atlas), and most are nine-slice frames whose corners keep their size, edges stretch one way and
-middle both ways. The panel, its title, widgets at rest, under the mouse and held, the chosen tab, the fill of
-sliders and bars, the focus (its middle left out) and the tick each take one; a part with no texture keeps its
-colour. `r3_ui_image` puts a picture in the panel, `r3_ui_button_icon` a picture before a button's label, and
-`r3_ui_draw_picture` and `r3_ui_draw_frame` draw anywhere. Under them is `r3_draw_image`, which stretches any
-part of a texture over a rectangle of the screen, nearest texel, with a tint and alpha.
-
-```c
-static const r3_ui_skin skin = {
-    .panel  = { { &atlas, 0, 0, 16, 16 }, 4, 4, 4, 4 },    /* texels 0..15; corners 4 texels on every side */
-    .widget = { { &atlas, 32, 0, 16, 16 }, 3, 3, 3, 3 },
-    .focus  = { { &atlas, 48, 16, 16, 16 }, 4, 4, 4, 4 },
-    .check  = { &atlas, 0, 32, 7, 7 },                     /* a plain picture */
-};
-ui.style.skin = &skin;                          /* NULL: the colours, as before */
-r3_ui_button_icon(&ui, &play_icon, "Resume");   /* r3_ui_picture play_icon = { &atlas, 8, 32, 8, 8 } */
-r3_draw_image(&ctx, &atlas, 8, 32, 8, 8, 100, 50, 32, 32, 0xFFFF, 255);   /* the same icon, 4x, by hand */
-```
+`r3_draw_image`, which the backend draws pictures with, is R3DSR's own: it stretches any part of a texture over a
+rectangle of the screen, nearest texel, with a tint and alpha.
 
 ![The pause menu in a skin of its own: stone and brass frames, ember-coloured slider fills, a gold focus ring,
 ticks and icons from a 64 x 64 texture](docs/images/ui_skin.png)
-
-For the HUD, `r3_ui_bar` fills a bar and, given a key, leaves what it just lost in `style.trail` for half a second
-before it drains (the damage a health bar shows); `r3_ui_counter` puts an icon before a number; `r3_ui_notify`
-queues a notice that `r3_ui_notices` shows for three seconds at a point of the safe area; `r3_ui_hints` draws a line
-of button hints. `r3_ui_binding` is a key binding that, chosen, waits for the next key the game sees. The UI plays
-no sound itself: each frame it lists what happened (`ui.events`: the focus moved, the mouse came onto a widget, a
-press, a change, back, an action that did nothing), and `r3_ui_event_count` asks for one kind. With
-`style.animations = 1` widgets fade in and out under the focus, flash when pressed, screens slide in and notices
-slide out; off, the default, every frame is what the input made it.
-
-```c
-if (r3_ui_binding(&ui, "Jump", key_name(keys.jump)))  /* inside a panel; 1 while it waits */
-    if (key_pressed) { keys.jump = key_pressed; r3_ui_binding_done(&ui); }
-/* the HUD, after the panels */
-r3_ui_bar(&ui, "health", 8, 8, 100, 6, hp / 100.0f, r3_rgb565(220, 50, 40));
-r3_ui_counter(&ui, &coin, 632, 8, R3_UI_RIGHT, "x %d", coins);
-if (picked_up) r3_ui_notify(&ui, "Picked up %d coins", picked_up);
-r3_ui_notices(&ui, R3_UI_TOP_CENTER, 0, 0, 110);
-r3_ui_hints(&ui, hints, 2, R3_UI_BOTTOM_CENTER, 0, 0);   /* { icon, key, text }: { &a_button, NULL, "Change" } */
-r3_ui_end(&ui);
-if (r3_ui_event_count(&ui, R3_UI_EVENT_PRESS)) play(click);
-if (r3_ui_event_count(&ui, R3_UI_EVENT_BLOCKED)) play(knock);
-```
-
-![A HUD over the key bindings: a health bar with the damage just taken still pale, a stamina bar, two notices,
-counters with icons, one binding waiting for its key, and button hints](docs/images/ui_hud.png)
 
 ## Loading models
 
@@ -573,18 +466,14 @@ faster step by step, the Win32 demo by resolution, and the eleven ideas tried, k
 
 ## Tests
 
-`ctest` runs fifteen programs: the loaders against real exporter files plus fuzzing, blending and particles,
+`ctest` runs ten programs: the loaders against real exporter files plus fuzzing, blending and particles,
 normal mapping against plain Lambert, mipmap building and which level each surface reads, bilinear filtering
 where a texture is magnified and nowhere else, fog in every blend mode
 and across a slanted wall, the pixels of lines and wireframes with their clipping and depth tests, edge
 anti-aliasing against the coverage worked out by hand, the far plane
 and thousands of meshes under random matrices drawn with and without their bounds, a full scene
-drawn in bands against the same scene drawn whole, every UI widget by mouse and by keys, the fonts and text setting,
-a 640 x 360 menu drawn at 1920 x 1080 against the same menu at 1x, and a whole menu (settings with tabs, a
-scrolling list, back, quitting through a confirmation window) walked with nothing but gamepad actions, and images
-against the texel each pixel should read, with skinned menus drawn in bands, and the HUD: the events of each
-action, bars and their trail frame by frame, notices, hints, key bindings, animations against the same frames
-without them, and thousands of random frames. Their expected values are worked
+drawn in bands against the same scene drawn whole, and 2D images against the texel each pixel should read.
+The UI's tests are in UI3DSR. Their expected values are worked
 out by hand, not recorded from the renderer, and each test was checked by breaking the code it guards. To check
 the IQM conventions against the IQM project's own sample, download `mrfixit.iqm` from the
 [IQM repository](https://github.com/lsalzman/iqm/tree/master/demo) and configure with

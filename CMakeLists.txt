@@ -8,10 +8,16 @@ project(R3DSR
 
 # R3DSR builds on its own (libraries, demo, tests) or as a subdirectory of an application,
 # e.g. a git submodule: add_subdirectory(r3dsr), then link r3dsr::r3dsr (and r3dsr::model for the loaders).
+#
+# The UI is UI3DSR (https://github.com/Papaiart/ui3dsr), a library of its own with an R3DSR backend. The showcase
+# draws its captions and menus with it: CMake downloads it the first time it configures (the commit below, checked
+# against its hash). To build it from a copy you already have instead: -DFETCHCONTENT_SOURCE_DIR_UI3DSR=path/to/ui3dsr
 
 option(R3DSR_BUILD_DEMO "Build r3dsr_demo, the benchmark scene" ${PROJECT_IS_TOP_LEVEL})
 option(R3DSR_BUILD_TESTS "Build the test programs and register them with CTest" ${PROJECT_IS_TOP_LEVEL})
 option(R3DSR_BUILD_EXAMPLES "Build r3dsr_showcase, which renders the README pictures" ${PROJECT_IS_TOP_LEVEL})
+set(R3DSR_UI3DSR_COMMIT e613674fc2e3c938e916195806e53027f7bc4917 CACHE INTERNAL "The UI3DSR commit the demos use")
+set(R3DSR_UI3DSR_SHA256 3b8d73ea684ab248d5aefbd2365cd751e035950af7aab7138659cf5c10d7264b CACHE INTERNAL "Its archive's SHA-256")
 set(R3DSR_TEST_IQM "" CACHE FILEPATH
     "Optional real IQM file (mrfixit.iqm from github.com/lsalzman/iqm, demo/) the tests check the IQM conventions against")
 
@@ -23,8 +29,8 @@ function(r3dsr_warnings target)
     endif()
 endfunction()
 
-# The renderer, the particle emitters and the UI: no allocation, no I/O, only libc.
-add_library(r3dsr STATIC r3dsr.c r3dsr.h r3dsr_particles.c r3dsr_particles.h r3dsr_ui.c r3dsr_ui.h r3dsr_font.h)
+# The renderer and the particle emitters: no allocation, no I/O, only libc.
+add_library(r3dsr STATIC r3dsr.c r3dsr.h r3dsr_particles.c r3dsr_particles.h)
 add_library(r3dsr::r3dsr ALIAS r3dsr)
 target_include_directories(r3dsr PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(r3dsr PUBLIC c_std_99)
@@ -53,8 +59,17 @@ if(R3DSR_BUILD_DEMO)
 endif()
 
 if(R3DSR_BUILD_EXAMPLES)
+    include(FetchContent)
+    if(POLICY CMP0135)
+        cmake_policy(SET CMP0135 NEW) # extracted files get the time they were extracted
+    endif()
+    FetchContent_Declare(ui3dsr
+        URL https://github.com/Papaiart/ui3dsr/archive/${R3DSR_UI3DSR_COMMIT}.zip
+        URL_HASH SHA256=${R3DSR_UI3DSR_SHA256}
+    )
+    FetchContent_MakeAvailable(ui3dsr) # as a subproject UI3DSR builds its libraries, the R3DSR backend with this R3DSR
     add_executable(r3dsr_showcase examples/showcase.c)
-    target_link_libraries(r3dsr_showcase PRIVATE r3dsr_model)
+    target_link_libraries(r3dsr_showcase PRIVATE r3dsr_model ui3dsr::r3dsr)
     r3dsr_warnings(r3dsr_showcase)
 endif()
 
@@ -96,24 +111,9 @@ if(R3DSR_BUILD_TESTS)
     target_link_libraries(r3dsr_test_culling PRIVATE r3dsr)
     add_test(NAME r3dsr_culling COMMAND r3dsr_test_culling ${R3DSR_TEST_OUTPUT})
 
-    add_executable(r3dsr_test_ui tests/test_ui.c)
-    target_link_libraries(r3dsr_test_ui PRIVATE r3dsr)
-    add_test(NAME r3dsr_ui COMMAND r3dsr_test_ui ${R3DSR_TEST_OUTPUT})
-    add_executable(r3dsr_test_text tests/test_text.c)
-    target_link_libraries(r3dsr_test_text PRIVATE r3dsr)
-    add_test(NAME r3dsr_text COMMAND r3dsr_test_text ${R3DSR_TEST_OUTPUT})
-    add_executable(r3dsr_test_layout tests/test_layout.c)
-    target_link_libraries(r3dsr_test_layout PRIVATE r3dsr)
-    add_test(NAME r3dsr_layout COMMAND r3dsr_test_layout ${R3DSR_TEST_OUTPUT})
-    add_executable(r3dsr_test_menus tests/test_menus.c)
-    target_link_libraries(r3dsr_test_menus PRIVATE r3dsr)
-    add_test(NAME r3dsr_menus COMMAND r3dsr_test_menus ${R3DSR_TEST_OUTPUT})
     add_executable(r3dsr_test_images tests/test_images.c)
     target_link_libraries(r3dsr_test_images PRIVATE r3dsr)
-    add_test(NAME r3dsr_images COMMAND r3dsr_test_images ${R3DSR_TEST_OUTPUT})
-    add_executable(r3dsr_test_hud tests/test_hud.c)
-    target_link_libraries(r3dsr_test_hud PRIVATE r3dsr)
-    add_test(NAME r3dsr_hud COMMAND r3dsr_test_hud ${R3DSR_TEST_OUTPUT})
+    add_test(NAME r3dsr_images COMMAND r3dsr_test_images)
 
     add_executable(r3dsr_test_robustness tests/test_robustness.c)
     target_link_libraries(r3dsr_test_robustness PRIVATE r3dsr_model)

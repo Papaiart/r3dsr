@@ -15,7 +15,7 @@
 #include "r3dsr.h"
 #include "r3dsr_model.h"
 #include "r3dsr_particles.h"
-#include "r3dsr_ui.h"
+#include "ui3dsr_r3dsr.h"
 #include "../support/r3dsr_bmp.h"
 #include <math.h>
 #include <stdio.h>
@@ -450,9 +450,9 @@ static void render(scene *s, r3_context *ctx, int normal_maps) { render_from(s, 
 #define SKIN_BITS 6 /* a 64 x 64 atlas: eight 16 x 16 frames, then the icons */
 static uint16_t skin_texels[1 << (2 * SKIN_BITS)];
 static uint8_t skin_alpha[1 << (2 * SKIN_BITS)];
-static r3_texture skin_texture;
-static r3_ui_skin skin;
-static r3_ui_picture play_icon, quit_icon;
+static ui3_texture skin_texture; /* the UI's own kind of texture: the same texels as an r3_texture's base level */
+static ui3_skin skin;
+static ui3_picture play_icon, quit_icon;
 
 static int byte_of(int c) { return c < 0 ? 0 : c > 255 ? 255 : c; }
 
@@ -465,7 +465,7 @@ static void skin_put(int u, int v, int r, int g, int b, int a)
 
 /* a 16 x 16 frame at u0, v0: a dark outline with its corners cut, a bevel (light above and left, dark below and
    right), and a body that runs from `top` to `bottom`, grained a little like stone */
-static r3_ui_frame skin_box(int u0, int v0, const int top[3], const int bottom[3], const int light[3], const int dark[3],
+static ui3_frame skin_box(int u0, int v0, const int top[3], const int bottom[3], const int light[3], const int dark[3],
                             int body_alpha, int margin)
 {
     for (int v = 0; v < 16; v++)
@@ -479,7 +479,7 @@ static r3_ui_frame skin_box(int u0, int v0, const int top[3], const int bottom[3
             else if (v == 14 || u == 14) skin_put(u0 + u, v0 + v, dark[0], dark[1], dark[2], 255);
             else skin_put(u0 + u, v0 + v, c[0], c[1], c[2], body_alpha);
         }
-    r3_ui_frame f = { { &skin_texture, u0, v0, 16, 16 }, (uint8_t)margin, (uint8_t)margin, (uint8_t)margin, (uint8_t)margin };
+    ui3_frame f = { { &skin_texture, u0, v0, 16, 16 }, (uint8_t)margin, (uint8_t)margin, (uint8_t)margin, (uint8_t)margin };
     return f;
 }
 
@@ -513,7 +513,7 @@ static void make_skin(void)
             if (ring == 0) skin_put(48 + u, 16 + v, 20, 14, 4, 255);
             else if (ring <= 2 || notch) skin_put(48 + u, 16 + v, 255, 214, ring == 2 ? 66 : 96, 255);
         }
-    r3_ui_frame focus = { { &skin_texture, 48, 16, 16, 16 }, 4, 4, 4, 4 };
+    ui3_frame focus = { { &skin_texture, 48, 16, 16, 16 }, 4, 4, 4, 4 };
     skin.focus = focus;
     /* the tick, and two icons: play and a cross */
     static const char *const tick[7] = { "......#", ".....##", "#...##.", "##.##..", ".###...", "..#....", "......." };
@@ -527,7 +527,7 @@ static void make_skin(void)
             if (play[v][u] == '#') skin_put(8 + u, 32 + v, 150, 230, 120, 255);
             if (cross[v][u] == '#') skin_put(16 + u, 32 + v, 240, 110, 90, 255);
         }
-    r3_ui_picture check = { &skin_texture, 0, 32, 7, 7 }, p = { &skin_texture, 8, 32, 8, 8 }, q = { &skin_texture, 16, 32, 8, 8 };
+    ui3_picture check = { &skin_texture, 0, 32, 7, 7 }, p = { &skin_texture, 8, 32, 8, 8 }, q = { &skin_texture, 16, 32, 8, 8 };
     skin.check = check;
     play_icon = p;
     quit_icon = q;
@@ -553,15 +553,15 @@ int main(int argc, char **argv)
     double ms = 1000.0 * (double)(clock() - start) / CLOCKS_PER_SEC / 20.0;
     printf("hero frame: %dx%d, %d triangles in the level, %.2f ms\n", WIDTH, HEIGHT, s.map.model.triangle_count, ms);
 
-    r3_ui ui;
-    r3_ui_init(&ui, &ctx, 1);
-    r3_ui_input none;
+    ui3 ui;
+    ui3_init_r3dsr(&ui, &ctx, 1);
+    ui3_input none;
     memset(&none, 0, sizeof none);
     none.pointer_x = none.pointer_y = -1;
-    r3_ui_begin(&ui, &none);
-    r3_ui_text(&ui, 6, 6, r3_rgb565(255, 225, 120), "R3DSR software renderer");
-    r3_ui_text(&ui, 6, 17, r3_rgb565(170, 180, 200), "%dx%d RGB565, %.1f ms", WIDTH, HEIGHT, ms);
-    r3_ui_end(&ui);
+    ui3_begin(&ui, &none);
+    ui3_text(&ui, 6, 6, r3_rgb565(255, 225, 120), "R3DSR software renderer");
+    ui3_text(&ui, 6, 17, r3_rgb565(170, 180, 200), "%dx%d RGB565, %.1f ms", WIDTH, HEIGHT, ms);
+    ui3_end(&ui);
     snprintf(path, sizeof path, "%s/hero.bmp", out);
     save_bmp_565(path, color, WIDTH, HEIGHT);
 
@@ -596,44 +596,44 @@ int main(int argc, char **argv)
         memcpy(color + y * WIDTH + WIDTH / 2, mapped + y * WIDTH + WIDTH / 4, WIDTH / 2 * sizeof *color);
     }
     r3_fill_rect(&ctx, WIDTH / 2, 0, 1, HEIGHT, r3_rgb565(255, 255, 255), 255);
-    r3_ui_begin(&ui, &none);
-    r3_ui_text(&ui, 6, HEIGHT - 14, r3_rgb565(255, 255, 255), "vertex lighting");
-    r3_ui_text(&ui, WIDTH / 2 + 6, HEIGHT - 14, r3_rgb565(255, 255, 255), "+ normal maps");
-    r3_ui_end(&ui);
+    ui3_begin(&ui, &none);
+    ui3_text(&ui, 6, HEIGHT - 14, r3_rgb565(255, 255, 255), "vertex lighting");
+    ui3_text(&ui, WIDTH / 2 + 6, HEIGHT - 14, r3_rgb565(255, 255, 255), "+ normal maps");
+    ui3_end(&ui);
     snprintf(path, sizeof path, "%s/normal_maps.bmp", out);
     save_bmp_565(path, color, WIDTH, HEIGHT);
 
     /* a pause menu over the scene, focus moved with the pad */
     static int shadows = 1, particles = 1;
     static float volume = 0.7f, brightness = 0.55f;
-    r3_ui_init(&ui, &ctx, 1);
+    ui3_init_r3dsr(&ui, &ctx, 1);
     int pad[] = { -1, 1, 1, 1 };
     for (int f = 0; f < 4; f++) {
         render(&s, &ctx, 1);
         r3_fill_rect(&ctx, 0, 0, WIDTH, HEIGHT, 0, 110);
-        r3_ui_input in = none;
-        in.pressed = pad[f] == 1 ? R3_UI_NAV_DOWN : 0;
-        r3_ui_begin(&ui, &in);
-        r3_ui_panel_begin(&ui, "Paused", WIDTH / 2 - 90, 50, 180, 0);
-        r3_ui_button(&ui, "Resume");
-        r3_ui_checkbox(&ui, "Shadows", &shadows);
-        r3_ui_checkbox(&ui, "Particles", &particles);
-        r3_ui_slider(&ui, "Volume", &volume, 0.0f, 1.0f);
-        r3_ui_slider(&ui, "Brightness", &brightness, 0.0f, 1.0f);
-        r3_ui_separator(&ui);
-        r3_ui_label(&ui, "Autosave");
-        r3_ui_progress(&ui, 0.72f);
-        r3_ui_button(&ui, "Quit to menu");
-        r3_ui_panel_end(&ui);
-        r3_ui_text(&ui, 6, HEIGHT - 14, r3_rgb565(170, 180, 200), "up/down: choose   left/right: change   A: press");
-        r3_ui_end(&ui);
+        ui3_input in = none;
+        in.pressed = pad[f] == 1 ? UI3_NAV_DOWN : 0;
+        ui3_begin(&ui, &in);
+        ui3_panel_begin(&ui, "Paused", WIDTH / 2 - 90, 50, 180, 0);
+        ui3_button(&ui, "Resume");
+        ui3_checkbox(&ui, "Shadows", &shadows);
+        ui3_checkbox(&ui, "Particles", &particles);
+        ui3_slider(&ui, "Volume", &volume, 0.0f, 1.0f);
+        ui3_slider(&ui, "Brightness", &brightness, 0.0f, 1.0f);
+        ui3_separator(&ui);
+        ui3_label(&ui, "Autosave");
+        ui3_progress(&ui, 0.72f);
+        ui3_button(&ui, "Quit to menu");
+        ui3_panel_end(&ui);
+        ui3_text(&ui, 6, HEIGHT - 14, r3_rgb565(170, 180, 200), "up/down: choose   left/right: change   A: press");
+        ui3_end(&ui);
     }
     snprintf(path, sizeof path, "%s/ui.bmp", out);
     save_bmp_565(path, color, WIDTH, HEIGHT);
 
     /* the same menu in a skin of its own, with icons on two buttons */
     make_skin();
-    r3_ui_init(&ui, &ctx, 1);
+    ui3_init_r3dsr(&ui, &ctx, 1);
     ui.style.skin = &skin;
     ui.style.panel_alpha = 235;
     ui.style.text = r3_rgb565(236, 226, 204);
@@ -643,22 +643,22 @@ int main(int argc, char **argv)
     for (int f = 0; f < 4; f++) {
         render(&s, &ctx, 1);
         r3_fill_rect(&ctx, 0, 0, WIDTH, HEIGHT, 0, 110);
-        r3_ui_input in = none;
-        in.pressed = pad[f] == 1 ? R3_UI_NAV_DOWN : 0;
-        r3_ui_begin(&ui, &in);
-        r3_ui_panel_begin(&ui, "Paused", WIDTH / 2 - 95, 30, 190, 0);
-        r3_ui_button_icon(&ui, &play_icon, "Resume");
-        r3_ui_checkbox(&ui, "Shadows", &shadows);
-        r3_ui_checkbox(&ui, "Particles", &particles);
-        r3_ui_slider(&ui, "Volume", &volume, 0.0f, 1.0f);
-        r3_ui_slider(&ui, "Brightness", &brightness, 0.0f, 1.0f);
-        r3_ui_separator(&ui);
-        r3_ui_label(&ui, "Autosave");
-        r3_ui_progress(&ui, 0.72f);
-        r3_ui_button_icon(&ui, &quit_icon, "Quit to menu");
-        r3_ui_panel_end(&ui);
-        r3_ui_text(&ui, 6, HEIGHT - 14, r3_rgb565(170, 180, 200), "up/down: choose   left/right: change   A: press");
-        r3_ui_end(&ui);
+        ui3_input in = none;
+        in.pressed = pad[f] == 1 ? UI3_NAV_DOWN : 0;
+        ui3_begin(&ui, &in);
+        ui3_panel_begin(&ui, "Paused", WIDTH / 2 - 95, 30, 190, 0);
+        ui3_button_icon(&ui, &play_icon, "Resume");
+        ui3_checkbox(&ui, "Shadows", &shadows);
+        ui3_checkbox(&ui, "Particles", &particles);
+        ui3_slider(&ui, "Volume", &volume, 0.0f, 1.0f);
+        ui3_slider(&ui, "Brightness", &brightness, 0.0f, 1.0f);
+        ui3_separator(&ui);
+        ui3_label(&ui, "Autosave");
+        ui3_progress(&ui, 0.72f);
+        ui3_button_icon(&ui, &quit_icon, "Quit to menu");
+        ui3_panel_end(&ui);
+        ui3_text(&ui, 6, HEIGHT - 14, r3_rgb565(170, 180, 200), "up/down: choose   left/right: change   A: press");
+        ui3_end(&ui);
     }
     snprintf(path, sizeof path, "%s/ui_skin.bmp", out);
     save_bmp_565(path, color, WIDTH, HEIGHT);

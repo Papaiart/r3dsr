@@ -29,7 +29,7 @@
 #include "r3dsr.h"
 #include "r3dsr_model.h"
 #include "r3dsr_particles.h"
-#include "r3dsr_ui.h"
+#include "ui3dsr_r3dsr.h"
 #include "r3dsr_bmp.h"
 
 #include <math.h>
@@ -379,7 +379,7 @@ static uint16_t *color_buffer, *depth_buffer;
 static uint16_t *opaque_buffer; /* the opaque frame, copied band by band: what the edge anti-aliasing reads */
 static uint8_t *stencil_buffer;
 static r3_context ctx;
-static r3_ui ui;
+static ui3 ui;
 
 static void set_resolution(int index)
 {
@@ -395,7 +395,7 @@ static void set_resolution(int index)
     stencil_buffer = (uint8_t *)malloc((size_t)width * height);
     r3_init(&ctx, width, height, color_buffer, depth_buffer, stencil_buffer, scratch, scratch_capacity);
     int scale = height / 270;
-    r3_ui_init(&ui, &ctx, scale < 1 ? 1 : scale);
+    ui3_init_r3dsr(&ui, &ctx, scale < 1 ? 1 : scale);
 }
 
 static r3_vec3 camera_forward(void)
@@ -833,14 +833,14 @@ static void take_screenshot(void)
 static uint32_t ui_action(WPARAM key)
 {
     switch (key) {
-    case VK_UP: return R3_UI_NAV_UP;
-    case VK_DOWN: return R3_UI_NAV_DOWN;
-    case VK_LEFT: return R3_UI_NAV_LEFT;
-    case VK_RIGHT: return R3_UI_NAV_RIGHT;
-    case VK_RETURN: case VK_SPACE: return R3_UI_NAV_CONFIRM;
-    case VK_BACK: return R3_UI_NAV_CANCEL;
-    case VK_PRIOR: return R3_UI_NAV_TAB_PREV;
-    case VK_NEXT: return R3_UI_NAV_TAB_NEXT;
+    case VK_UP: return UI3_NAV_UP;
+    case VK_DOWN: return UI3_NAV_DOWN;
+    case VK_LEFT: return UI3_NAV_LEFT;
+    case VK_RIGHT: return UI3_NAV_RIGHT;
+    case VK_RETURN: case VK_SPACE: return UI3_NAV_CONFIRM;
+    case VK_BACK: return UI3_NAV_CANCEL;
+    case VK_PRIOR: return UI3_NAV_TAB_PREV;
+    case VK_NEXT: return UI3_NAV_TAB_NEXT;
     default: return 0;
     }
 }
@@ -955,7 +955,7 @@ static void fly(float dt)
 
 static void draw_ui(double frame_ms, double render_ms, double fps)
 {
-    r3_ui_input in;
+    ui3_input in;
     memset(&in, 0, sizeof in);
     in.pointer_x = looking ? -1 : mouse_x;
     in.pointer_y = looking ? -1 : mouse_y;
@@ -964,53 +964,53 @@ static void draw_ui(double frame_ms, double render_ms, double fps)
     in.held = ui_held;
     in.dt = (float)(frame_ms / 1000.0);
     ui_pressed = 0;
-    r3_ui_begin(&ui, &in);
-    int s = ui.scale, line = r3_ui_line_height(&ui);
+    ui3_begin(&ui, &in);
+    int s = ui.scale, line = ui3_line_height(&ui);
     uint16_t gold = r3_rgb565(255, 225, 120), dim = r3_rgb565(170, 180, 200);
 
     /* two narrow panels, left and right, so they fit even at 320x180 */
     if (settings.show_panel) {
         int panel_width = 150 * s, margin = 4 * s;
-        r3_ui_panel_begin(&ui, "R3DSR renderer", margin, margin, panel_width, 0);
-        r3_ui_label(&ui, "%dx%d RGB565", width, height);
-        r3_ui_label(&ui, "%.0f fps, %.2f ms", fps, render_ms);
-        r3_ui_label(&ui, "%d tris, %d lights", triangles_drawn, ctx.light_count);
+        ui3_panel_begin(&ui, "R3DSR renderer", margin, margin, panel_width, 0);
+        ui3_label(&ui, "%dx%d RGB565", width, height);
+        ui3_label(&ui, "%.0f fps, %.2f ms", fps, render_ms);
+        ui3_label(&ui, "%d tris, %d lights", triangles_drawn, ctx.light_count);
         /* applied after the frame: the buffers and the UI must not change while the UI draws into them */
-        if (r3_ui_button(&ui, "Resolution +")) pending_resolution = settings.resolution + 1;
-        if (r3_ui_button(&ui, "Resolution -")) pending_resolution = settings.resolution - 1;
-        r3_ui_checkbox(&ui, "Normal maps", &settings.normal_maps);
-        r3_ui_checkbox(&ui, "Mipmaps", &settings.mipmaps);
-        r3_ui_checkbox(&ui, "Bilinear filtering", &settings.bilinear);
-        r3_ui_checkbox(&ui, "Fog", &settings.fog);
-        r3_ui_checkbox(&ui, threads_label, &settings.threads);
-        r3_ui_checkbox(&ui, "VSync", &settings.vsync);
-        r3_ui_checkbox(&ui, "Stencil shadows", &settings.shadows);
-        r3_ui_checkbox(&ui, "Particles", &settings.particles);
-        r3_ui_checkbox(&ui, "Glass (alpha)", &settings.translucency);
-        r3_ui_checkbox(&ui, "Wireframe", &settings.wireframe);
-        r3_ui_checkbox(&ui, "Edge anti-aliasing", &settings.edge_aa);
-        r3_ui_panel_end(&ui);
+        if (ui3_button(&ui, "Resolution +")) pending_resolution = settings.resolution + 1;
+        if (ui3_button(&ui, "Resolution -")) pending_resolution = settings.resolution - 1;
+        ui3_checkbox(&ui, "Normal maps", &settings.normal_maps);
+        ui3_checkbox(&ui, "Mipmaps", &settings.mipmaps);
+        ui3_checkbox(&ui, "Bilinear filtering", &settings.bilinear);
+        ui3_checkbox(&ui, "Fog", &settings.fog);
+        ui3_checkbox(&ui, threads_label, &settings.threads);
+        ui3_checkbox(&ui, "VSync", &settings.vsync);
+        ui3_checkbox(&ui, "Stencil shadows", &settings.shadows);
+        ui3_checkbox(&ui, "Particles", &settings.particles);
+        ui3_checkbox(&ui, "Glass (alpha)", &settings.translucency);
+        ui3_checkbox(&ui, "Wireframe", &settings.wireframe);
+        ui3_checkbox(&ui, "Edge anti-aliasing", &settings.edge_aa);
+        ui3_panel_end(&ui);
 
-        r3_ui_panel_begin(&ui, "Scene", width - margin - panel_width, margin, panel_width, 0);
-        r3_ui_checkbox(&ui, "Camera tour", &settings.tour);
-        r3_ui_checkbox(&ui, "Animated lights", &settings.animate);
-        r3_ui_checkbox(&ui, "Moonlight", &settings.moonlight);
-        r3_ui_checkbox(&ui, "Lantern", &settings.lantern);
-        r3_ui_slider(&ui, "Ambient", &settings.ambient, 0.0f, 0.6f);
-        r3_ui_slider(&ui, "Shadows", &settings.shadow_darkness, 0.0f, 1.0f);
-        r3_ui_slider(&ui, "FOV", &settings.fov_degrees, 40.0f, 110.0f);
-        r3_ui_slider(&ui, "Time", &settings.time_scale, 0.0f, 2.0f);
-        r3_ui_slider(&ui, "Fog", &settings.fog_distance, 8.0f, 60.0f);
-        if (r3_ui_button(&ui, "Screenshot")) screenshot_requested = 1;
-        if (r3_ui_button(&ui, "Quit")) running = 0;
-        r3_ui_panel_end(&ui);
+        ui3_panel_begin(&ui, "Scene", width - margin - panel_width, margin, panel_width, 0);
+        ui3_checkbox(&ui, "Camera tour", &settings.tour);
+        ui3_checkbox(&ui, "Animated lights", &settings.animate);
+        ui3_checkbox(&ui, "Moonlight", &settings.moonlight);
+        ui3_checkbox(&ui, "Lantern", &settings.lantern);
+        ui3_slider(&ui, "Ambient", &settings.ambient, 0.0f, 0.6f);
+        ui3_slider(&ui, "Shadows", &settings.shadow_darkness, 0.0f, 1.0f);
+        ui3_slider(&ui, "FOV", &settings.fov_degrees, 40.0f, 110.0f);
+        ui3_slider(&ui, "Time", &settings.time_scale, 0.0f, 2.0f);
+        ui3_slider(&ui, "Fog", &settings.fog_distance, 8.0f, 60.0f);
+        if (ui3_button(&ui, "Screenshot")) screenshot_requested = 1;
+        if (ui3_button(&ui, "Quit")) running = 0;
+        ui3_panel_end(&ui);
     } else {
-        r3_ui_text(&ui, 6 * s, 6 * s, gold, "R3DSR  %dx%d  %.0f fps  %.2f ms", width, height, fps, render_ms);
+        ui3_text(&ui, 6 * s, 6 * s, gold, "R3DSR  %dx%d  %.0f fps  %.2f ms", width, height, fps, render_ms);
     }
     const char *help = "F1 panel  RMB+WASD/QE fly  1-6 resolution  N/M/F/J/V/H/P/L/T/X toggles  Esc quit";
-    if (r3_ui_text_width(&ui, help) + 12 * s <= width) r3_ui_text(&ui, 6 * s, height - line - 4 * s, dim, "%s", help);
+    if (ui3_text_width(&ui, help) + 12 * s <= width) ui3_text(&ui, 6 * s, height - line - 4 * s, dim, "%s", help);
     (void)frame_ms;
-    r3_ui_end(&ui);
+    ui3_end(&ui);
 }
 
 /* ------------------------------------------------------------------------------------------------------------ */
