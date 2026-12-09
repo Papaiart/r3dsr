@@ -13,6 +13,9 @@ project(R3DSR
 # draws its captions and menus with it: CMake downloads it the first time it configures (the commit below, checked
 # against its hash). To build it from a copy you already have instead: -DFETCHCONTENT_SOURCE_DIR_UI3DSR=path/to/ui3dsr
 
+if(CMAKE_VERSION VERSION_LESS 3.21) # PROJECT_IS_TOP_LEVEL came with 3.21
+    string(COMPARE EQUAL "${CMAKE_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}" PROJECT_IS_TOP_LEVEL)
+endif()
 option(R3DSR_BUILD_DEMO "Build r3dsr_demo, the benchmark scene" ${PROJECT_IS_TOP_LEVEL})
 option(R3DSR_BUILD_TESTS "Build the test programs and register them with CTest" ${PROJECT_IS_TOP_LEVEL})
 option(R3DSR_BUILD_EXAMPLES "Build r3dsr_showcase, which renders the README pictures" ${PROJECT_IS_TOP_LEVEL})
