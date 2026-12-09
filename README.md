@@ -55,8 +55,9 @@ build/Release/r3dsr_showcase . build    # renders the pictures above into build/
 ```
 
 The showcase draws its captions and menus with UI3DSR, which CMake downloads the first time it configures (the
-commit set in `CMakeLists.txt`, checked against its hash); `-DFETCHCONTENT_SOURCE_DIR_UI3DSR=path/to/ui3dsr` uses
-a copy you have. The libraries and the tests need nothing but R3DSR.
+commit set in `CMakeLists.txt`, checked against its hash), so that configure needs the internet;
+`-DFETCHCONTENT_SOURCE_DIR_UI3DSR=path/to/ui3dsr` uses a copy you have. The libraries and the tests need nothing
+but R3DSR: `-DR3DSR_BUILD_EXAMPLES=OFF` leaves the showcase out and downloads nothing.
 
 As a git submodule of your project:
 

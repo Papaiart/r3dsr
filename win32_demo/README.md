@@ -19,7 +19,7 @@ What it shows:
 - dynamic lights: the fire, an orbiting blue lamp, moonlight and a lantern that follows the camera
 - bilinear filtering (B, off by default): walls and floors up close blend their texels and their normal
   maps instead of showing blocks; the rest of the scene stays nearest
-- the immediate-mode UI, usable with the mouse or the keyboard
+- the immediate-mode UI (UI3DSR), usable with the mouse or the keyboard
 - a wireframe over the whole scene (X), with the point lights marked by crosses seen through the walls
 - edge anti-aliasing (G, on by default): the silhouettes and creases of the level, Suzanne and the cubes blended
   by each edge pixel's coverage, textures left sharp. With threads, every band copies its rows of the opaque
@@ -43,6 +43,10 @@ cmake -S win32_demo -B win32_demo/build
 cmake --build win32_demo/build --config Release
 win32_demo/build/Release/r3dsr_win32_demo.exe
 ```
+
+The panels are [UI3DSR](https://github.com/Papaiart/ui3dsr)'s, which CMake downloads the first time it configures
+(the commit set in the engine's `CMakeLists.txt`, checked against its hash), so that configure needs the internet;
+to use a copy you already have instead, add `-DFETCHCONTENT_SOURCE_DIR_UI3DSR=path/to/ui3dsr`.
 
 The build copies the level and the model from the engine's `examples/assets` and `tests/assets` into an
 `assets` folder next to the exe. `R3DSR_ROOT` (CMake cache variable) points at the engine folder, so this folder
