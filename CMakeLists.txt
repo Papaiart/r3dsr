@@ -19,8 +19,8 @@ endif()
 option(R3DSR_BUILD_DEMO "Build r3dsr_demo, the benchmark scene" ${PROJECT_IS_TOP_LEVEL})
 option(R3DSR_BUILD_TESTS "Build the test programs and register them with CTest" ${PROJECT_IS_TOP_LEVEL})
 option(R3DSR_BUILD_EXAMPLES "Build r3dsr_showcase, which renders the README pictures" ${PROJECT_IS_TOP_LEVEL})
-set(R3DSR_UI3DSR_COMMIT e613674fc2e3c938e916195806e53027f7bc4917 CACHE INTERNAL "The UI3DSR commit the demos use")
-set(R3DSR_UI3DSR_SHA256 3b8d73ea684ab248d5aefbd2365cd751e035950af7aab7138659cf5c10d7264b CACHE INTERNAL "Its archive's SHA-256")
+set(R3DSR_UI3DSR_COMMIT 19954afe3ae6a0a810b3e96b0ea3366ffef9c4c2 CACHE INTERNAL "The UI3DSR commit the demos use")
+set(R3DSR_UI3DSR_SHA256 98acb8d50013bd1d59a67f16291a9393f0219392a0698a4b75276941161f37e6 CACHE INTERNAL "Its archive's SHA-256")
 set(R3DSR_TEST_IQM "" CACHE FILEPATH
     "Optional real IQM file (mrfixit.iqm from github.com/lsalzman/iqm, demo/) the tests check the IQM conventions against")
 
