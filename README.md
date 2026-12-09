@@ -30,14 +30,15 @@ are compiled and run, and figures the engine drew itself.
 - Alpha cut, translucent and additive blending, with dithered rounding so stacked layers keep their colour in 565
 - Camera-facing sprites and allocation-free particle emitters (fire, smoke, sparks, dust)
 - Lines and wireframes: depth-tested, fogged 3D lines, mesh edges that stay on their own surface even at grazing
-  angles, and 2D lines
+  angles, and 2D lines; 2D images, stretched, tinted and blended
 - Edge anti-aliasing for a few percent of the frame: silhouettes and creases blended by the exact coverage of each
   edge pixel, while textures stay sharp
 - An immediate-mode UI: panels, buttons, checkboxes, sliders, choices, tabs, scrolling lists, confirmation windows
   and HUD text, in UTF-8 with two built-in fonts that have the accents; whole menus work with a gamepad alone (a
   focus that moves to the nearest widget, held directions that repeat, a stack of screens that CANCEL goes back
   through) or with the mouse; laid out in rows and grids, in a design resolution drawn sharp at a whole multiple
-  of it, with HUD anchors inside a TV safe area
+  of it, with HUD anchors inside a TV safe area; skinned with nine-slice frames from a texture, with pictures
+  and icon buttons
 - Optional loaders: **Wavefront OBJ + MTL**, **Quake `.map`** (Quake, Quake 2/3, Valve 220) and **IQM** with
   skeletal animation; endian- and alignment-safe, and fuzzed
 
@@ -73,7 +74,7 @@ target_link_libraries(my_game PRIVATE r3dsr::model) # renderer, UI, particles an
 | `r3dsr_model.h`, `r3dsr_model.c`, `r3dsr_obj.c`, `r3dsr_map.c`, `r3dsr_iqm.c` | Loaders and skinning (`r3dsr_model_internal.h` is private to them) |
 | `demo.c` | A benchmark: a lightmapped floor, two cubes and their shadows; prints ms per frame |
 | `examples/showcase.c` | The scene in the pictures |
-| `tests/` | Thirteen test programs, run by `ctest`; `tests/assets` holds the exporter files they check against |
+| `tests/` | Fourteen test programs, run by `ctest`; `tests/assets` holds the exporter files they check against |
 
 ## Drawing
 
@@ -465,6 +466,29 @@ if (r3_ui_modal_begin(&ui, "Kilépés##quit", 200)) {
 }
 ```
 
+The look can come from a texture instead of the colours: `ui.style.skin` names the pictures, each a part of a
+texture (an atlas), and most are nine-slice frames whose corners keep their size, edges stretch one way and
+middle both ways. The panel, its title, widgets at rest, under the mouse and held, the chosen tab, the fill of
+sliders and bars, the focus (its middle left out) and the tick each take one; a part with no texture keeps its
+colour. `r3_ui_image` puts a picture in the panel, `r3_ui_button_icon` a picture before a button's label, and
+`r3_ui_draw_picture` and `r3_ui_draw_frame` draw anywhere. Under them is `r3_draw_image`, which stretches any
+part of a texture over a rectangle of the screen, nearest texel, with a tint and alpha.
+
+```c
+static const r3_ui_skin skin = {
+    .panel  = { { &atlas, 0, 0, 16, 16 }, 4, 4, 4, 4 },    /* texels 0..15; corners 4 texels on every side */
+    .widget = { { &atlas, 32, 0, 16, 16 }, 3, 3, 3, 3 },
+    .focus  = { { &atlas, 48, 16, 16, 16 }, 4, 4, 4, 4 },
+    .check  = { &atlas, 0, 32, 7, 7 },                     /* a plain picture */
+};
+ui.style.skin = &skin;                          /* NULL: the colours, as before */
+r3_ui_button_icon(&ui, &play_icon, "Resume");   /* r3_ui_picture play_icon = { &atlas, 8, 32, 8, 8 } */
+r3_draw_image(&ctx, &atlas, 8, 32, 8, 8, 100, 50, 32, 32, 0xFFFF, 255);   /* the same icon, 4x, by hand */
+```
+
+![The pause menu in a skin of its own: stone and brass frames, ember-coloured slider fills, a gold focus ring,
+ticks and icons from a 64 x 64 texture](docs/images/ui_skin.png)
+
 ## Loading models
 
 Every loader reads a memory buffer, reports failures in `r3_load_params.error` and returns geometry in engine
@@ -522,7 +546,7 @@ faster step by step, the Win32 demo by resolution, and the eleven ideas tried, k
 
 ## Tests
 
-`ctest` runs thirteen programs: the loaders against real exporter files plus fuzzing, blending and particles,
+`ctest` runs fourteen programs: the loaders against real exporter files plus fuzzing, blending and particles,
 normal mapping against plain Lambert, mipmap building and which level each surface reads, bilinear filtering
 where a texture is magnified and nowhere else, fog in every blend mode
 and across a slanted wall, the pixels of lines and wireframes with their clipping and depth tests, edge
@@ -530,7 +554,8 @@ anti-aliasing against the coverage worked out by hand, the far plane
 and thousands of meshes under random matrices drawn with and without their bounds, a full scene
 drawn in bands against the same scene drawn whole, every UI widget by mouse and by keys, the fonts and text setting,
 a 640 x 360 menu drawn at 1920 x 1080 against the same menu at 1x, and a whole menu (settings with tabs, a
-scrolling list, back, quitting through a confirmation window) walked with nothing but gamepad actions. Their expected values are worked
+scrolling list, back, quitting through a confirmation window) walked with nothing but gamepad actions, and images
+against the texel each pixel should read, with skinned menus drawn in bands. Their expected values are worked
 out by hand, not recorded from the renderer, and each test was checked by breaking the code it guards. To check
 the IQM conventions against the IQM project's own sample, download `mrfixit.iqm` from the
 [IQM repository](https://github.com/lsalzman/iqm/tree/master/demo) and configure with

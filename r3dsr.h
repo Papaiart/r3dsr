@@ -264,6 +264,14 @@ void r3_apply_shadows(r3_context *ctx);
 /* 2D: a rectangle in pixels, clipped to the buffer, over whatever is there (no depth). alpha 255 = solid. */
 void r3_fill_rect(r3_context *ctx, int x, int y, int width, int height, uint16_t color, uint8_t alpha);
 
+/* 2D: the texels sx, sy, sw x sh of a texture (its base level) stretched over the rectangle x, y, width x height,
+   nearest texel, clipped to the buffer, with no depth, like r3_fill_rect. Each pixel reads the texel under its middle,
+   so a whole multiple draws every texel as an exact square. Texel coordinates wrap around the texture (sw and sh up
+   to 2^24). The texture's alpha and `alpha` (255 = as the texture says) make it see-through; tint multiplies its
+   colours (0xFFFF: as they are). */
+void r3_draw_image(r3_context *ctx, const r3_texture *texture, int sx, int sy, int sw, int sh, int x, int y, int width,
+                   int height, uint16_t tint, uint8_t alpha);
+
 /* Draws the sprites in the order given (sort far to near for R3_BLEND_ALPHA). They are unlit: the tint is their
    colour. alpha_cut compares the texture's alpha, as for meshes. texture NULL draws solid squares. */
 void r3_draw_sprites(r3_context *ctx, const r3_sprite *sprites, int count, const r3_texture *texture, r3_blend blend,

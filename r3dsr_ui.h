@@ -93,6 +93,34 @@ typedef struct {
 typedef enum { R3_UI_LEFT, R3_UI_CENTER, R3_UI_RIGHT } r3_ui_align;
 typedef enum { R3_UI_PLAIN, R3_UI_SHADOW, R3_UI_OUTLINE } r3_ui_edge;
 
+/* A picture: a rectangle of a texture, in texels - an icon in an atlas, say. w or h 0: the whole texture. Drawn at
+   its size times the UI's scale unless told otherwise, so pixel art stays sharp. */
+typedef struct {
+    const r3_texture *texture;
+    int x, y, w, h;
+} r3_ui_picture;
+
+/* A nine-slice frame: a picture and how many texels of each edge do not stretch. The corners keep their size (times
+   the scale), the edges stretch along, the middle both ways; a frame smaller than its corners shrinks them. */
+typedef struct {
+    r3_ui_picture picture;
+    uint8_t left, top, right, bottom;
+} r3_ui_frame;
+
+/* A skin: pictures in place of the style's colours. Each part is optional - one without a texture is drawn in the
+   style's colour as before - and drawn untinted (a panel with style.panel_alpha). */
+typedef struct {
+    r3_ui_frame panel, title;                    /* a panel's background with its border (its left, right and
+                                                    bottom edges keep the contents in, where they are wider than
+                                                    the padding); its title bar */
+    r3_ui_frame widget, widget_hot, widget_held; /* buttons, boxes, slider tracks, choices, tabs: idle, lit, held */
+    r3_ui_frame selected;                        /* the chosen tab */
+    r3_ui_frame fill;                            /* what a slider or a progress bar has filled; a list's thumb */
+    r3_ui_frame focus;                           /* around the focused widget, in place of the outline; its middle
+                                                    is left out, so the widget shows through */
+    r3_ui_picture check;                         /* in a checked box, in its middle */
+} r3_ui_skin;
+
 typedef struct {
     uint16_t text, text_dim, title_text, text_shadow;
     uint16_t panel, title, border;
@@ -103,6 +131,7 @@ typedef struct {
     int padding, spacing; /* in font pixels: multiplied by the scale */
     const r3_ui_font *font, *title_font; /* widgets and free text; panel titles. NULL: r3_ui_font_small */
     r3_ui_align label_align; /* of r3_ui_label in its line or cell */
+    const r3_ui_skin *skin;  /* NULL: colours only */
 } r3_ui_style;
 
 /* How r3_ui_print sets text. All zeros is a valid start: the style's font at the UI's scale, black, left
@@ -120,19 +149,21 @@ typedef struct {
 } r3_ui_text_style;
 
 /* One drawing command of a recorded frame. */
-typedef enum { R3_UI_RECT, R3_UI_GLYPHS } r3_ui_command_type;
+typedef enum { R3_UI_RECT, R3_UI_GLYPHS, R3_UI_IMAGE } r3_ui_command_type;
 
 typedef struct {
     uint8_t type;           /* r3_ui_command_type */
-    uint8_t alpha;          /* RECT: 255 = solid */
+    uint8_t alpha;          /* RECT, IMAGE: 255 = solid */
     uint8_t scale;          /* GLYPHS: font pixel size */
     uint8_t reserved;
-    uint16_t color, reserved2;
+    uint16_t color, reserved2; /* IMAGE: the tint */
     int32_t x, y, w, h;     /* RECT: the rectangle, clipped already. GLYPHS: the pen at the top of the line, and in
-                               w the x that no character may cross (h is not used) */
+                               w the x that no character may cross (h is not used). IMAGE: where it is stretched to */
     uint32_t text, length;  /* GLYPHS: one line of UTF-8, in the text buffer given to r3_ui_record */
-    int32_t clip_top, clip_bottom; /* GLYPHS: the rows it may draw, clip_top to clip_bottom - 1 (a list's box) */
+    int32_t clip_top, clip_bottom; /* GLYPHS, IMAGE: the rows it may draw, clip_top to clip_bottom - 1 (a list's box) */
     const r3_ui_font *font; /* GLYPHS */
+    const r3_texture *texture; /* IMAGE: the texels sx, sy, sw x sh of it (r3_draw_image) */
+    int32_t sx, sy, sw, sh;
 } r3_ui_command;
 
 /* What the UI remembers of a widget or panel from one frame to the next, kept by ID in a small table (r3_ui_slots).
@@ -305,6 +336,7 @@ void r3_ui_panel_end(r3_ui *ui);
    widget is as high as the cell, bars and lines keep their thickness in its middle, and text is centred upright. */
 void r3_ui_label(r3_ui *ui, const char *format, ...);
 int r3_ui_button(r3_ui *ui, const char *label);                    /* 1 when pressed */
+int r3_ui_button_icon(r3_ui *ui, const r3_ui_picture *icon, const char *label); /* the icon before the label */
 int r3_ui_checkbox(r3_ui *ui, const char *label, int *value);      /* 1 when changed */
 int r3_ui_slider(r3_ui *ui, const char *label, float *value, float min, float max); /* 1 when changed */
 int r3_ui_slider_int(r3_ui *ui, const char *label, int *value, int min, int max); /* steps of 1; 1 when changed */
@@ -318,6 +350,9 @@ int r3_ui_tabs(r3_ui *ui, const char *const *labels, int count, int *selected);
 void r3_ui_list_begin(r3_ui *ui, const char *name, int height);
 void r3_ui_list_end(r3_ui *ui);
 void r3_ui_progress(r3_ui *ui, float fraction);
+/* A picture in the panel, `width` x `height` UI pixels; 0 for both: its size times the scale; 0 for one: as the other
+   keeps it in proportion. Narrowed to the line if wider; placed in it as style.label_align says. */
+void r3_ui_image(r3_ui *ui, const r3_ui_picture *picture, int width, int height);
 void r3_ui_separator(r3_ui *ui);
 
 /* Free text anywhere (HUD), x and y its top left corner in UI pixels, with a one-pixel shadow when style.text_shadow differs
@@ -325,6 +360,11 @@ void r3_ui_separator(r3_ui *ui);
 void r3_ui_text(r3_ui *ui, int x, int y, uint16_t color, const char *format, ...);
 /* Free text set as `style` says: font, size, alignment, wrapping, shadow or outline. */
 void r3_ui_print(r3_ui *ui, int x, int y, const r3_ui_text_style *style, const char *format, ...);
+
+/* A picture or a nine-slice frame anywhere (a HUD), at x, y in UI pixels, width x height (a picture: 0 as in
+   r3_ui_image). tint multiplies the picture's colours: 0xFFFF leaves them. */
+void r3_ui_draw_picture(r3_ui *ui, const r3_ui_picture *picture, int x, int y, int width, int height, uint16_t tint);
+void r3_ui_draw_frame(r3_ui *ui, const r3_ui_frame *frame, int x, int y, int width, int height);
 
 /* The size r3_ui_print gives text, in UI pixels (the edge not counted): the widest line, to the right edge of its last ink,
    and the lines times the line height. */

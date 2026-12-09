@@ -8,8 +8,8 @@ az R3DSR) rajzol ki. Erre épülnek sorban: UTF-8 és cserélhető fontok, elren
 képernyőkkel, képek és skinek, végül HUD-elemek és animációk. Minden fázis után a meglévő demók működnek, és a
 tesztek zöldek. Külön repóba akkor költözik, amikor már R3DSR nélkül is fordul és az API stabil (6. fázis).
 
-**Állapot:** a 0. fázis (parancslista), az 1. fázis (szöveg), a 2. fázis (elrendezés) és a 3. fázis (menük
-gamepaddal) kész, a többi terv.
+**Állapot:** a 0. fázis (parancslista), az 1. fázis (szöveg), a 2. fázis (elrendezés), a 3. fázis (menük
+gamepaddal) és a 4. fázis (képek és skinek) kész, a többi terv.
 A 12. fejezet nyitott kérdéseit az adott fázis előtt kell eldönteni.
 
 ## 1. Cél és hatókör
@@ -84,15 +84,18 @@ Ugyanazok, mint a három könyvtárban eddig:
 A 0. fázisban elkészült forma (`r3dsr_ui.h`):
 
 ```c
-typedef enum { R3_UI_RECT, R3_UI_GLYPHS } r3_ui_command_type;
+typedef enum { R3_UI_RECT, R3_UI_GLYPHS, R3_UI_IMAGE } r3_ui_command_type;
 
 typedef struct {
     uint8_t type, alpha, scale, reserved;
-    uint16_t color, reserved2;  /* RGB565, mint mindenhol */
-    int32_t x, y, w, h;         /* RECT: téglalap. GLYPHS: kezdőpont, és w = az x, amin karakter nem léphet át */
+    uint16_t color, reserved2;  /* RGB565, mint mindenhol; IMAGE: a tint */
+    int32_t x, y, w, h;         /* RECT: téglalap. GLYPHS: kezdőpont, és w = az x, amin karakter nem léphet át.
+                                   IMAGE: ahová nyúlik */
     uint32_t text, length;      /* GLYPHS: a karakterek helye a szövegpufferben */
-    int32_t clip_top, clip_bottom; /* GLYPHS: a rajzolható sorok (3. fázis: a lista doboza) */
+    int32_t clip_top, clip_bottom; /* GLYPHS, IMAGE: a rajzolható sorok (3. fázis: a lista doboza) */
     const r3_ui_font *font;     /* GLYPHS */
+    const r3_texture *texture;  /* IMAGE (4. fázis): a textúra sx, sy, sw x sh texele */
+    int32_t sx, sy, sw, sh;
 } r3_ui_command;
 ```
 
@@ -103,9 +106,9 @@ typedef struct {
 - **Vágás (3. fázis):** `CLIP` parancs helyett parancsonként. A `RECT` már a rögzítéskor a vágott téglalap, a
   `GLYPHS` magával viszi a rajzolható sorokat. Így egy elmaradt parancs (betelt lista) nem ronthatja el a
   többi vágását, és a sávok bármelyik parancsot önmagában rajzolhatják.
-- Később jön: `IMAGE` (kép vagy egy része, téglalapra nyújtva, színezve; 6. fejezet), `LINE` (fókuszkeret,
-  aláhúzás). A 9-szeletes keret (5.3) a magban bomlik 9 `IMAGE` parancsra, így a
-  backendnek nem kell ismernie.
+- **`IMAGE` (4. fázis):** kép vagy egy része, téglalapra nyújtva, színezve (6. fejezet). A 9-szeletes keret a
+  magban bomlik legfeljebb 9 `IMAGE` parancsra, így a backendnek nem kell ismernie. Később jöhet: `LINE`
+  (fókuszkeret, aláhúzás).
 
 ### 4.2 Az R3DSR backend
 
@@ -235,6 +238,35 @@ void r3_draw_image(r3_context *ctx, const r3_texture *texture, int sx, int sy, i
 - **Gombikonok gamepadhoz** („A: Kiválaszt, B: Vissza”): a játék adja a képeket, a UI kirajzolja a képernyő
   alján (5. fázis).
 
+*A 4. fázisban elkészült így:*
+
+- **`r3_draw_image`** (`r3dsr.h`): legközelebbi texel, az i-edik pixel a közepe alatti texelt olvassa
+  (`sx + (2i+1)·sw / 2w`, egész aritmetikával, osztás nélkül a sorban). A forrás körbeér a textúrán (sw, sh
+  legfeljebb 2^24), a cél bármekkora lehet (32 bites koordináták, a képen kívüli rész számítás nélkül kimarad).
+  A tint csatornánként szoroz (0xFFFF: változatlan), a textúra alphája és a hívásé összeszorzódik, a félig
+  átlátszó pixeleket ugyanaz a dither kerekíti, mint az `r3_fill_rect`-et; a `blend_phase` is ugyanúgy lép.
+  Sávokra osztva ugyanazt a képet adja.
+- **Kép:** `r3_ui_picture { texture, x, y, w, h }`, egy textúra (atlasz) egy része. Mérete a UI-ban 0-nál a
+  texelek száma × skála; ha csak az egyik méret 0, az arány megmarad. `r3_ui_image` a panel sorába teszi (a
+  `label_align` szerint, ha keskenyebb), `r3_ui_draw_picture` bárhová.
+- **Ikonos gomb:** `r3_ui_button_icon(ui, &icon, label)`: az ikon, `padding` köz, a felirat, együtt középen; a
+  gomb magasabb, ha az ikon az. Ikon vagy felirat el is maradhat.
+- **9-szeletes keret:** `r3_ui_frame { picture, left, top, right, bottom }` texelben. A sarkok texelenként
+  skála × skála pixelek, az oldalak egy irányban, a közép mindkettőben nyúlik. Ha a keret kisebb a sarkainál,
+  azok arányosan osztoznak a helyen. `r3_ui_draw_frame` bárhová rajzol egyet.
+- **Skin:** `style.skin` egy `r3_ui_skin`-re mutat: `panel` (saját szegéllyel, a körvonal helyett; ha a bal,
+  a jobb vagy az alsó széle szélesebb a paddingnél, a tartalom azon belül marad), `title`,
+  `widget`, `widget_hot`, `widget_held`, `selected` (a választott fül, az aláhúzás helyett), `fill` (csúszka,
+  folyamatjelző, a lista sávja), `focus` (a fókuszkeret helyett; a közepét nem rajzolja, a widget átlátszik), és
+  a `check` kép (a pipa, a négyzet közepén). Ami üres (nincs textúrája), marad színes; `skin = NULL` bájtra
+  ugyanazt rajzolja, mint előtte. Tiltott állapot nincs, mert tiltott widget sincs még.
+- **Listában** a képek is a lista dobozának soraiba vágva rajzolódnak (a parancs `clip_top`, `clip_bottom`
+  mezője), a sávok rajzolása ugyanazt adja, mint az egyben.
+- **Teszt:** `tests/test_images.c`: az `r3_draw_image` minden pixele a tőle függetlenül kiszámolt texellel
+  szemben (nyújtás, körbeérés, 2^31 széles cél, alpha, tint, sávok), keretzónák pixelre több skálán, kép és
+  ikonos gomb méretei, üres skin = színek, skinnelt menü két sávban = egyben, a lista képei a dobozban, 3000
+  véletlen képkocka. A showcase `ui_skin.bmp`-je ugyanaz a menü egy 64 × 64-es, kódból rajzolt skinnel.
+
 ## 7. Elrendezés
 
 A 2. fázisban elkészült forma (`r3dsr_ui.h`):
@@ -344,7 +376,7 @@ beépített tábla 16 hely; most a panelmagasság használja. Az eredeti terv:
 
 | Widget | Mire | Fázis |
 |---|---|---|
-| Gomb ikonnal | Menüpontok | 4 |
+| Gomb ikonnal | Menüpontok (`r3_ui_button_icon`) | 4 ✔ |
 | Kapcsoló | Be/ki beállítások (a mostani jelölőnégyzet) | 3 ✔ |
 | Csúszka egész lépéssel | Hangerő 0–10, nehézség (`r3_ui_slider_int`) | 3 ✔ |
 | Választó (`◀ érték ▶`) | Felbontás, nyelv, nehézség: balra/jobbra lapoz egy listán, a végén megáll; `CONFIRM` vagy kattintás a címkén: a következő, körbe. A konzolos menük alapeleme (`r3_ui_choice`) | 3 ✔ |
@@ -403,7 +435,7 @@ Minden fázis végén: a négy felhasználó átvive, a tesztek zöldek, és az 
 | **1. Szöveg** ✔ | UTF-8, fontformátum, változó szélesség, ékezetes beépített fontok, igazítás, tördelés, körvonal | „Beállítások”, „Kilépés”, „Hangerő: 80%” helyesen jelenik meg két méretben |
 | **2. Elrendezés** ✔ | Virtuális felbontás, horgonyok, biztonsági sáv, sor, rács, ID-verem, állapottábla | Egy 640x360-ra tervezett menü 1920x1080-on 3×-os, élesen |
 | **3. Menük gamepaddal** ✔ | Új bemenet, ismétlés, térbeli fókusz, képernyő-verem, modális ablak, fülek, választó, lista görgetéssel, leírássor | Egy teljes menü (Fő → Beállítások → fülek → vissza, kilépés megerősítéssel) végigjárható csak gamepaddal |
-| **4. Képek és skinek** | `r3_draw_image` az R3DSR-ben, kép widget, ikonos gomb, 9-szeletes keretek, skin a stílusban | A showcase menüje saját skinnel, a beépített kinézet változatlan |
+| **4. Képek és skinek** ✔ | `r3_draw_image` az R3DSR-ben, kép widget, ikonos gomb, 9-szeletes keretek, skin a stílusban | A showcase menüje saját skinnel, a beépített kinézet változatlan |
 | **5. HUD és élet** | Sávok, ikon számlálóval, értesítések, gombsúgó, billentyű-átkötés, animációk, eseménylista | A Win32 showcase-ben HUD és hangos menü (A3DSR) |
 | **6. Önállóság** | A mag fordul R3DSR nélkül (egy sima framebuffer-backenddel); döntés a külön repóról | Egy példa, ami R3DSR nélkül rajzol egy menüt |
 

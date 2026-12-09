@@ -9,7 +9,8 @@
  *
  *   showcase <repository root> <output folder>
  *
- * Writes hero.bmp, normal_maps.bmp and ui.bmp, and prints how long a frame takes.
+ * Writes hero.bmp, normal_maps.bmp, ui.bmp and ui_skin.bmp (the same menu in a skin of its own), and prints how
+ * long a frame takes.
  */
 #include "r3dsr.h"
 #include "r3dsr_model.h"
@@ -444,6 +445,94 @@ static void render_from(scene *s, r3_context *ctx, int normal_maps, r3_vec3 eye,
 
 static void render(scene *s, r3_context *ctx, int normal_maps) { render_from(s, ctx, normal_maps, s->eye, s->target, NULL); }
 
+/* ---- a skin for the pause menu: brass and stone, drawn here texel by texel ---- */
+
+#define SKIN_BITS 6 /* a 64 x 64 atlas: eight 16 x 16 frames, then the icons */
+static uint16_t skin_texels[1 << (2 * SKIN_BITS)];
+static uint8_t skin_alpha[1 << (2 * SKIN_BITS)];
+static r3_texture skin_texture;
+static r3_ui_skin skin;
+static r3_ui_picture play_icon, quit_icon;
+
+static int byte_of(int c) { return c < 0 ? 0 : c > 255 ? 255 : c; }
+
+static void skin_put(int u, int v, int r, int g, int b, int a)
+{
+    int i = v << SKIN_BITS | u;
+    skin_texels[i] = r3_rgb565((uint8_t)byte_of(r), (uint8_t)byte_of(g), (uint8_t)byte_of(b));
+    skin_alpha[i] = (uint8_t)a;
+}
+
+/* a 16 x 16 frame at u0, v0: a dark outline with its corners cut, a bevel (light above and left, dark below and
+   right), and a body that runs from `top` to `bottom`, grained a little like stone */
+static r3_ui_frame skin_box(int u0, int v0, const int top[3], const int bottom[3], const int light[3], const int dark[3],
+                            int body_alpha, int margin)
+{
+    for (int v = 0; v < 16; v++)
+        for (int u = 0; u < 16; u++) {
+            int edge = u == 0 || v == 0 || u == 15 || v == 15, corner = (u == 0 || u == 15) && (v == 0 || v == 15);
+            int grain = ((u * 7 + v * 13) ^ (u * v)) % 5 - 2, c[3];
+            for (int k = 0; k < 3; k++) c[k] = top[k] + (bottom[k] - top[k]) * v / 15 + grain;
+            if (corner) skin_put(u0 + u, v0 + v, 0, 0, 0, 0);
+            else if (edge) skin_put(u0 + u, v0 + v, 12, 10, 8, 255);
+            else if (v == 1 || u == 1) skin_put(u0 + u, v0 + v, light[0], light[1], light[2], 255);
+            else if (v == 14 || u == 14) skin_put(u0 + u, v0 + v, dark[0], dark[1], dark[2], 255);
+            else skin_put(u0 + u, v0 + v, c[0], c[1], c[2], body_alpha);
+        }
+    r3_ui_frame f = { { &skin_texture, u0, v0, 16, 16 }, (uint8_t)margin, (uint8_t)margin, (uint8_t)margin, (uint8_t)margin };
+    return f;
+}
+
+static void make_skin(void)
+{
+    static const int stone_top[3] = { 46, 42, 38 }, stone_bottom[3] = { 30, 27, 25 };
+    static const int brass_light[3] = { 214, 172, 92 }, brass_dark[3] = { 104, 74, 36 };
+    static const int brass_top[3] = { 196, 156, 76 }, brass_bottom[3] = { 132, 96, 44 };
+    static const int slate_top[3] = { 74, 70, 64 }, slate_bottom[3] = { 52, 48, 44 }, slate_light[3] = { 108, 102, 92 };
+    static const int warm_top[3] = { 104, 86, 58 }, warm_bottom[3] = { 76, 62, 42 };
+    static const int ember_top[3] = { 236, 150, 48 }, ember_bottom[3] = { 178, 84, 24 }, ember_light[3] = { 255, 196, 110 };
+    memset(skin_alpha, 0, sizeof skin_alpha);
+    memset(&skin_texture, 0, sizeof skin_texture);
+    skin_texture.texels = skin_texels;
+    skin_texture.alpha = skin_alpha;
+    skin_texture.width_bits = skin_texture.height_bits = SKIN_BITS;
+    memset(&skin, 0, sizeof skin);
+    skin.panel = skin_box(0, 0, stone_top, stone_bottom, brass_light, brass_dark, 255, 4);
+    skin.title = skin_box(16, 0, brass_top, brass_bottom, brass_light, brass_dark, 255, 3);
+    skin.widget = skin_box(32, 0, slate_top, slate_bottom, slate_light, stone_bottom, 255, 3);
+    skin.widget_hot = skin_box(48, 0, warm_top, warm_bottom, brass_light, brass_dark, 255, 3);
+    skin.widget_held = skin_box(0, 16, slate_bottom, slate_top, stone_bottom, slate_light, 255, 3);
+    skin.selected = skin_box(16, 16, brass_top, brass_bottom, brass_light, brass_dark, 255, 3);
+    skin.fill = skin_box(32, 16, ember_top, ember_bottom, ember_light, brass_dark, 170, 2);
+    /* the focus: a gold ring two texels wide inside a dark rim, notched at the corners; its middle is not drawn */
+    for (int v = 0; v < 16; v++)
+        for (int u = 0; u < 16; u++) {
+            int near_edge = u < v ? u : v, far_edge = 15 - u < 15 - v ? 15 - u : 15 - v;
+            int ring = near_edge < far_edge ? near_edge : far_edge;
+            int notch = (u < 4 || u > 11) && (v < 4 || v > 11) && ring == 3;
+            if (ring == 0) skin_put(48 + u, 16 + v, 20, 14, 4, 255);
+            else if (ring <= 2 || notch) skin_put(48 + u, 16 + v, 255, 214, ring == 2 ? 66 : 96, 255);
+        }
+    r3_ui_frame focus = { { &skin_texture, 48, 16, 16, 16 }, 4, 4, 4, 4 };
+    skin.focus = focus;
+    /* the tick, and two icons: play and a cross */
+    static const char *const tick[7] = { "......#", ".....##", "#...##.", "##.##..", ".###...", "..#....", "......." };
+    static const char *const play[8] = { "##......", "####....", "######..", "########",
+                                         "########", "######..", "####....", "##......" };
+    static const char *const cross[8] = { "##....##", "###..###", ".######.", "..####..",
+                                          "..####..", ".######.", "###..###", "##....##" };
+    for (int v = 0; v < 8; v++)
+        for (int u = 0; u < 8; u++) {
+            if (v < 7 && u < 7 && tick[v][u] == '#') skin_put(u, 32 + v, 255, 206, 90, 255);
+            if (play[v][u] == '#') skin_put(8 + u, 32 + v, 150, 230, 120, 255);
+            if (cross[v][u] == '#') skin_put(16 + u, 32 + v, 240, 110, 90, 255);
+        }
+    r3_ui_picture check = { &skin_texture, 0, 32, 7, 7 }, p = { &skin_texture, 8, 32, 8, 8 }, q = { &skin_texture, 16, 32, 8, 8 };
+    skin.check = check;
+    play_icon = p;
+    quit_icon = q;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3) {
@@ -542,11 +631,43 @@ int main(int argc, char **argv)
     snprintf(path, sizeof path, "%s/ui.bmp", out);
     save_bmp_565(path, color, WIDTH, HEIGHT);
 
+    /* the same menu in a skin of its own, with icons on two buttons */
+    make_skin();
+    r3_ui_init(&ui, &ctx, 1);
+    ui.style.skin = &skin;
+    ui.style.panel_alpha = 235;
+    ui.style.text = r3_rgb565(236, 226, 204);
+    ui.style.title_text = r3_rgb565(40, 26, 10);
+    ui.style.border = r3_rgb565(132, 96, 44); /* the separator, in brass too */
+    ui.style.padding = 3;
+    for (int f = 0; f < 4; f++) {
+        render(&s, &ctx, 1);
+        r3_fill_rect(&ctx, 0, 0, WIDTH, HEIGHT, 0, 110);
+        r3_ui_input in = none;
+        in.pressed = pad[f] == 1 ? R3_UI_NAV_DOWN : 0;
+        r3_ui_begin(&ui, &in);
+        r3_ui_panel_begin(&ui, "Paused", WIDTH / 2 - 95, 30, 190, 0);
+        r3_ui_button_icon(&ui, &play_icon, "Resume");
+        r3_ui_checkbox(&ui, "Shadows", &shadows);
+        r3_ui_checkbox(&ui, "Particles", &particles);
+        r3_ui_slider(&ui, "Volume", &volume, 0.0f, 1.0f);
+        r3_ui_slider(&ui, "Brightness", &brightness, 0.0f, 1.0f);
+        r3_ui_separator(&ui);
+        r3_ui_label(&ui, "Autosave");
+        r3_ui_progress(&ui, 0.72f);
+        r3_ui_button_icon(&ui, &quit_icon, "Quit to menu");
+        r3_ui_panel_end(&ui);
+        r3_ui_text(&ui, 6, HEIGHT - 14, r3_rgb565(170, 180, 200), "up/down: choose   left/right: change   A: press");
+        r3_ui_end(&ui);
+    }
+    snprintf(path, sizeof path, "%s/ui_skin.bmp", out);
+    save_bmp_565(path, color, WIDTH, HEIGHT);
+
     r3_map_free(&s.map);
     r3_model_free(&s.suzanne);
     free(s.adjacency);
     free(s.edges);
     free(s.scratch);
-    printf("wrote hero.bmp, hero_bilinear.bmp, normal_maps.bmp, ui.bmp to %s\n", out);
+    printf("wrote hero.bmp, hero_bilinear.bmp, normal_maps.bmp, ui.bmp, ui_skin.bmp to %s\n", out);
     return 0;
 }

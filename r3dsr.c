@@ -2082,6 +2082,74 @@ void r3_fill_rect(r3_context *ctx, int x, int y, int width, int height, uint16_t
     }
 }
 
+/* a texel times the tint: white leaves it as it is */
+static uint16_t tinted_texel(uint16_t texel, uint16_t tint)
+{
+    if (tint == 0xFFFF) return texel;
+    int r = ((texel >> 11) * (tint >> 11) + 15) / 31;
+    int g = (((texel >> 5) & 63) * ((tint >> 5) & 63) + 31) / 63;
+    int b = ((texel & 31) * (tint & 31) + 15) / 31;
+    return (uint16_t)(r << 11 | g << 5 | b);
+}
+
+/* where the destination's first pixel falls in the source, and how the next ones step: the middle of pixel i reads
+   texel start + floor((2i + 1) * source / (2 * size)), worked out without a division per pixel */
+typedef struct { int64_t at, rest, step, step_rest, size2; } image_step;
+
+static image_step image_steps(int64_t first, int source, int64_t size)
+{
+    image_step s;
+    s.size2 = 2 * size;
+    int64_t n = (2 * first + 1) * (int64_t)source;
+    s.at = n / s.size2;
+    s.rest = n % s.size2;
+    s.step = 2 * (int64_t)source / s.size2;
+    s.step_rest = 2 * (int64_t)source % s.size2;
+    return s;
+}
+
+static void image_next(image_step *s)
+{
+    s->at += s->step;
+    s->rest += s->step_rest;
+    if (s->rest >= s->size2) { s->at++; s->rest -= s->size2; }
+}
+
+void r3_draw_image(r3_context *ctx, const r3_texture *texture, int sx, int sy, int sw, int sh, int x, int y, int width,
+                   int height, uint16_t tint, uint8_t alpha)
+{
+    if (!texture || !texture->texels || !alpha || sw <= 0 || sh <= 0 || width <= 0 || height <= 0) return;
+    if (texture->width_bits > 15 || texture->height_bits > 15 || sw > (1 << 24) || sh > (1 << 24)) return;
+    int64_t x0 = x, y0 = y, x1 = (int64_t)x + width, y1 = (int64_t)y + height;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > ctx->width) x1 = ctx->width;
+    if (y1 > ctx->height) y1 = ctx->height;
+    if (x0 >= x1 || y0 >= y1) return;
+    const uint32_t phase = ctx->blend_phase++; /* as r3_fill_rect: before the band */
+    if (y0 < ctx->band_begin) y0 = ctx->band_begin;
+    if (y1 > ctx->band_end) y1 = ctx->band_end;
+    if (y0 >= y1) return;
+    const int64_t u_mask = ((int64_t)1 << texture->width_bits) - 1, v_mask = ((int64_t)1 << texture->height_bits) - 1;
+    image_step v = image_steps(y0 - y, sh, height);
+    for (int64_t row = y0; row < y1; row++, image_next(&v)) {
+        const int64_t texel_row = ((sy + v.at) & v_mask) << texture->width_bits;
+        const uint16_t *texels = texture->texels + texel_row;
+        const uint8_t *coverage = texture->alpha ? texture->alpha + texel_row : NULL;
+        const uint8_t *dither_row = dither[(row + (phase >> 2)) & 3];
+        uint16_t *pixel = ctx->color + row * ctx->width + x0;
+        image_step u = image_steps(x0 - x, sw, width);
+        for (int64_t column = x0; column < x1; column++, pixel++, image_next(&u)) {
+            const int64_t t = (sx + u.at) & u_mask;
+            int a = coverage ? coverage[t] : 255;
+            if (alpha != 255) a = (a * alpha + 127) / 255;
+            if (!a) continue;
+            const uint16_t color = tinted_texel(texels[t], tint);
+            *pixel = a == 255 ? color : blend_pixel(color, *pixel, unit_256(a), R3_BLEND_ALPHA, dither_row[(column + phase) & 3]);
+        }
+    }
+}
+
 /* ---- Lines and wireframes ---- */
 
 /* what every pixel of a line draw needs, worked out once per call */

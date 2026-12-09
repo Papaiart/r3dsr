@@ -166,6 +166,20 @@ static void glyphs(r3_context *ctx, const r3_ui_font *font, int k, int64_t x, in
     }
 }
 
+/* an image command, its rows cut to its clip: a copy of the context with the band narrowed */
+static void draw_image(r3_context *ctx, const r3_ui_command *c)
+{
+    if (c->clip_top == INT32_MIN && c->clip_bottom == INT32_MAX) {
+        r3_draw_image(ctx, c->texture, c->sx, c->sy, c->sw, c->sh, c->x, c->y, c->w, c->h, c->color, c->alpha);
+        return;
+    }
+    r3_context band = *ctx;
+    if (band.band_begin < c->clip_top) band.band_begin = c->clip_top;
+    if (band.band_end > c->clip_bottom) band.band_end = c->clip_bottom;
+    r3_draw_image(&band, c->texture, c->sx, c->sy, c->sw, c->sh, c->x, c->y, c->w, c->h, c->color, c->alpha);
+    ctx->blend_phase = band.blend_phase;
+}
+
 void r3_ui_render(r3_context *ctx, const r3_ui *ui)
 {
     for (int i = 0; i < ui->command_count; i++) {
@@ -173,6 +187,8 @@ void r3_ui_render(r3_context *ctx, const r3_ui *ui)
         if (c->type == R3_UI_RECT) r3_fill_rect(ctx, c->x, c->y, c->w, c->h, c->color, c->alpha);
         else if (c->type == R3_UI_GLYPHS)
             glyphs(ctx, c->font, c->scale, c->x, c->y, c->color, ui->text + c->text, c->length, c->w, c->clip_top, c->clip_bottom);
+        else if (c->type == R3_UI_IMAGE)
+            draw_image(ctx, c);
     }
 }
 
@@ -586,6 +602,82 @@ static int find_slot(r3_ui *ui, uint32_t id)
     return free_at;
 }
 
+/* ---- pictures, frames and the skin ---- */
+
+/* the texels of a picture: w or h 0, the whole texture */
+static int picture_rect(const r3_ui_picture *p, int *sx, int *sy, int *sw, int *sh)
+{
+    const r3_texture *t = p ? p->texture : NULL;
+    if (!t || !t->texels || t->width_bits > 15 || t->height_bits > 15 || p->w > (1 << 24) || p->h > (1 << 24)) return 0;
+    *sx = p->x;
+    *sy = p->y;
+    *sw = p->w > 0 ? p->w : 1 << t->width_bits;
+    *sh = p->h > 0 ? p->h : 1 << t->height_bits;
+    return 1;
+}
+
+static void emit_image(r3_ui *ui, const r3_texture *texture, int sx, int sy, int sw, int sh, int64_t x, int64_t y,
+                       int64_t w, int64_t h, uint16_t tint, uint8_t alpha)
+{
+    if (sw <= 0 || sh <= 0 || w <= 0 || h <= 0 || !alpha) return;
+    r3_ui_command c;
+    memset(&c, 0, sizeof c);
+    c.clip_top = INT32_MIN;
+    c.clip_bottom = INT32_MAX;
+    if (ui->clip_w >= 0) { /* inside a list: its rows only (the widgets in it stay within its width) */
+        c.clip_top = ui->clip_y;
+        c.clip_bottom = clamp_int((int64_t)ui->clip_y + ui->clip_h);
+        if (y + h <= c.clip_top || y >= c.clip_bottom) return;
+    }
+    c.type = R3_UI_IMAGE;
+    c.alpha = alpha;
+    c.color = tint;
+    c.x = coord(x); c.y = coord(y); c.w = coord(w); c.h = coord(h);
+    c.texture = texture;
+    c.sx = sx; c.sy = sy; c.sw = sw; c.sh = sh;
+    if (!ui->commands) { draw_image(ui->ctx, &c); return; }
+    r3_ui_command *out = next_command(ui);
+    if (out) *out = c;
+}
+
+static void emit_picture(r3_ui *ui, const r3_ui_picture *p, int64_t x, int64_t y, int64_t w, int64_t h, uint16_t tint,
+                         uint8_t alpha)
+{
+    int sx, sy, sw, sh;
+    if (picture_rect(p, &sx, &sy, &sw, &sh)) emit_image(ui, p->texture, sx, sy, sw, sh, x, y, w, h, tint, alpha);
+}
+
+/* the nine parts of a frame over x, y, w x h buffer pixels, its texels k x k; or the eight around the middle */
+static void emit_frame(r3_ui *ui, const r3_ui_frame *f, int64_t x, int64_t y, int64_t w, int64_t h, int k, uint8_t alpha,
+                       int middle)
+{
+    int sx, sy, sw, sh;
+    if (w <= 0 || h <= 0 || !picture_rect(&f->picture, &sx, &sy, &sw, &sh)) return;
+    int l = f->left < sw ? f->left : sw, r = f->right < sw - l ? f->right : sw - l;
+    int t = f->top < sh ? f->top : sh, b = f->bottom < sh - t ? f->bottom : sh - t;
+    int64_t left = (int64_t)l * k, right = (int64_t)r * k, top = (int64_t)t * k, bottom = (int64_t)b * k;
+    if (left + right > w) { left = w * l / (l + r); right = w - left; } /* smaller than its corners */
+    if (top + bottom > h) { top = h * t / (t + b); bottom = h - top; }
+    const int64_t xs[4] = { x, x + left, x + w - right, x + w }, ys[4] = { y, y + top, y + h - bottom, y + h };
+    const int us[4] = { sx, sx + l, sx + sw - r, sx + sw }, vs[4] = { sy, sy + t, sy + sh - b, sy + sh };
+    for (int j = 0; j < 3; j++)
+        for (int i = 0; i < 3; i++)
+            if (middle || i != 1 || j != 1)
+                emit_image(ui, f->picture.texture, us[i], vs[j], us[i + 1] - us[i], vs[j + 1] - vs[j], xs[i], ys[j],
+                       xs[i + 1] - xs[i], ys[j + 1] - ys[j], 0xFFFF, alpha);
+}
+
+/* a part of the skin, if the skin has it */
+#define SKIN(ui, part) ((ui)->style.skin && (ui)->style.skin->part.picture.texture ? &(ui)->style.skin->part : NULL)
+
+/* a surface: the skin's frame for it, or else the style's colour */
+static void surface(r3_ui *ui, const r3_ui_frame *frame, int x, int y, int w, int h, uint16_t color, uint8_t alpha,
+                    uint8_t frame_alpha)
+{
+    if (frame) emit_frame(ui, frame, x, y, w, h, px(ui), frame_alpha, 1);
+    else emit_rect(ui, x, y, w, h, color, alpha);
+}
+
 /* ---- frame ---- */
 
 static void outline(r3_ui *ui, int x, int y, int w, int h, uint16_t color)
@@ -992,7 +1084,10 @@ static int middle(const r3_ui *ui, const widget *w, int size) { return w->y + (i
 static void draw_focus(r3_ui *ui, const widget *w)
 {
     int k = px(ui);
-    if (w->focused && ui->navigating) outline(ui, w->x - k, w->y - k, w->w + 2 * k, w->h + 2 * k, ui->style.focus);
+    if (!w->focused || !ui->navigating) return;
+    const r3_ui_frame *frame = SKIN(ui, focus);
+    if (frame) emit_frame(ui, frame, (int64_t)w->x - k, (int64_t)w->y - k, (int64_t)w->w + 2 * k, (int64_t)w->h + 2 * k, k, 255, 0);
+    else outline(ui, w->x - k, w->y - k, w->w + 2 * k, w->h + 2 * k, ui->style.focus);
 }
 
 void r3_ui_panel_begin(r3_ui *ui, const char *title, int x, int y, int width, int height)
@@ -1020,15 +1115,21 @@ void r3_ui_panel_begin(r3_ui *ui, const char *title, int x, int y, int width, in
     face title_face = { font_or_default(s->title_font), px(ui) };
     int k = px(ui), title_height = (title_face.font->line_height + 2 * s->padding) * k;
     if (height > 0) {
-        emit_rect(ui, x, y, width, height, s->panel, s->panel_alpha);
-        outline(ui, x, y, width, height, s->border);
+        const r3_ui_frame *frame = SKIN(ui, panel);
+        surface(ui, frame, x, y, width, height, s->panel, s->panel_alpha, s->panel_alpha);
+        if (!frame) outline(ui, x, y, width, height, s->border); /* a skin's panel has its own */
     }
-    emit_rect(ui, x, y, width, title_height, s->title, 255);
+    surface(ui, SKIN(ui, title), x, y, width, title_height, s->title, 255, 255);
     put_line(ui, title_face, x + s->padding * 2 * k, y + s->padding * k, s->title_text, R3_UI_PLAIN, 0, title,
              visible_length(title), (int64_t)x + width - s->padding * k);
     ui->cursor_y = y + title_height + s->spacing * 2 * k;
-    ui->inner_x = x + s->padding * k;
-    ui->inner_width = width - 2 * s->padding * k;
+    /* inside the padding, and inside a skin's panel edges when they are wider */
+    const r3_ui_frame *frame = SKIN(ui, panel);
+    int left = s->padding, right = s->padding;
+    if (frame && frame->left > left) left = frame->left;
+    if (frame && frame->right > right) right = frame->right;
+    ui->inner_x = x + left * k;
+    ui->inner_width = width - (left + right) * k;
 }
 
 void r3_ui_panel_end(r3_ui *ui)
@@ -1043,7 +1144,9 @@ void r3_ui_panel_end(r3_ui *ui)
     r3_ui_slot *table = slot_table(ui, &count);
     if (ui->panel_slot >= 0 && ui->panel_slot < count && table[ui->panel_slot].id == ui->panel_id) {
         table[ui->panel_slot].size[0] = ui->panel_width;
-        table[ui->panel_slot].size[1] = ui->cursor_y - ui->panel_y + ui->style.spacing * px(ui);
+        const r3_ui_frame *frame = SKIN(ui, panel);
+        int bottom = frame && frame->bottom > ui->style.spacing ? frame->bottom : ui->style.spacing;
+        table[ui->panel_slot].size[1] = ui->cursor_y - ui->panel_y + bottom * px(ui);
     }
     ui->panel_slot = -1;
 }
@@ -1101,8 +1204,8 @@ void r3_ui_list_end(r3_ui *ui)
         if (thumb > h) thumb = h;
         int64_t at = most > 0 ? (h - thumb) * (ui->list_scroll / u) / most : 0;
         int bar_x = ui->list_x + ui->list_w - 2 * k;
-        emit_rect(ui, bar_x, ui->list_y, 2 * k, ui->list_h, ui->style.widget, 255);
-        emit_rect(ui, bar_x, clamp_int(ui->list_y + at * u), 2 * k, clamp_int(thumb * u), ui->style.accent, 255);
+        surface(ui, SKIN(ui, widget), bar_x, ui->list_y, 2 * k, ui->list_h, ui->style.widget, 255, 255);
+        surface(ui, SKIN(ui, fill), bar_x, clamp_int(ui->list_y + at * u), 2 * k, clamp_int(thumb * u), ui->style.accent, 255, 255);
     }
     ui->cursor_y = coord((int64_t)ui->list_y + ui->list_h + (int64_t)ui->style.spacing * k);
 }
@@ -1135,15 +1238,83 @@ static void centred_text(r3_ui *ui, const widget *w, int64_t left, int64_t right
     widget_text(ui, tx, middle(ui, w, body_line(ui) * px(ui)), color, text, length, right);
 }
 
+/* a button's face: held, lit or idle */
+static void widget_surface(r3_ui *ui, const widget *w, int x, int y, int width, int height)
+{
+    const r3_ui_style *s = &ui->style;
+    int held = w->held && w->hovered, hot = lit(ui, w);
+    surface(ui, held ? SKIN(ui, widget_held) : hot ? SKIN(ui, widget_hot) : SKIN(ui, widget), x, y, width, height,
+            held ? s->widget_held : hot ? s->widget_hot : s->widget, 255, 255);
+}
+
 int r3_ui_button(r3_ui *ui, const char *label)
 {
     widget w = place(ui, label, row_height(ui), 1, 0);
     const r3_ui_style *s = &ui->style;
-    uint16_t fill = w.held && w.hovered ? s->widget_held : lit(ui, &w) ? s->widget_hot : s->widget;
-    emit_rect(ui, w.x, w.y, w.w, w.h, fill, 255);
+    widget_surface(ui, &w, w.x, w.y, w.w, w.h);
     centred_text(ui, &w, w.x, (int64_t)w.x + w.w, s->text, label, visible_length(label));
     draw_focus(ui, &w);
     return w.clicked;
+}
+
+/* a picture's size in buffer pixels: width and height in UI pixels, 0 for both its texels times the scale */
+static void picture_size(const r3_ui *ui, int sw, int sh, int width, int height, int64_t *w, int64_t *h)
+{
+    if (width <= 0 && height <= 0) {
+        *w = (int64_t)sw * px(ui);
+        *h = (int64_t)sh * px(ui);
+        return;
+    }
+    *w = (width > 0 ? (int64_t)width : (int64_t)height * sw / sh) * ui->unit; /* the other keeps the proportion */
+    *h = (height > 0 ? (int64_t)height : (int64_t)width * sh / sw) * ui->unit;
+}
+
+int r3_ui_button_icon(r3_ui *ui, const r3_ui_picture *icon, const char *label)
+{
+    const r3_ui_style *s = &ui->style;
+    int k = px(ui), sx = 0, sy = 0, sw = 0, sh = 0, has = picture_rect(icon, &sx, &sy, &sw, &sh);
+    int64_t iw = has ? (int64_t)sw * k : 0, ih = has ? (int64_t)sh * k : 0, height = ih + 2 * (int64_t)s->padding * k;
+    if (height < row_height(ui)) height = row_height(ui);
+    if (!label) label = "";
+    widget w = place(ui, label, coord(height), 1, 0);
+    widget_surface(ui, &w, w.x, w.y, w.w, w.h);
+    size_t length = visible_length(label);
+    int64_t tw = length ? measure(body_face(ui), label, length, 0, NULL) : 0, gap = has && length ? (int64_t)s->padding * k : 0;
+    int64_t left = w.x + half(ui, (int64_t)w.w - iw - gap - tw), pad = (int64_t)s->padding * k; /* icon and label centred */
+    if (left < w.x + pad) left = w.x + pad;
+    if (has) emit_image(ui, icon->texture, sx, sy, sw, sh, left, middle(ui, &w, coord(ih)), iw, ih, 0xFFFF, 255);
+    if (length)
+        widget_text(ui, left + iw + gap, middle(ui, &w, body_line(ui) * k), s->text, label, length, (int64_t)w.x + w.w);
+    draw_focus(ui, &w);
+    return w.clicked;
+}
+
+void r3_ui_image(r3_ui *ui, const r3_ui_picture *picture, int width, int height)
+{
+    int sx, sy, sw, sh;
+    if (!picture_rect(picture, &sx, &sy, &sw, &sh)) return;
+    int64_t w, h;
+    picture_size(ui, sw, sh, width, height, &w, &h);
+    widget line = place(ui, NULL, coord(h), 0, 0);
+    if (w > line.w) w = line.w;
+    int64_t x = line.x, room = (int64_t)line.w - w;
+    if (ui->style.label_align == R3_UI_CENTER) x += half(ui, room);
+    else if (ui->style.label_align == R3_UI_RIGHT) x += room;
+    emit_image(ui, picture->texture, sx, sy, sw, sh, x, middle(ui, &line, coord(h)), w, h, 0xFFFF, 255);
+}
+
+void r3_ui_draw_picture(r3_ui *ui, const r3_ui_picture *picture, int x, int y, int width, int height, uint16_t tint)
+{
+    int sx, sy, sw, sh;
+    if (!picture_rect(picture, &sx, &sy, &sw, &sh)) return;
+    int64_t w, h;
+    picture_size(ui, sw, sh, width, height, &w, &h);
+    emit_image(ui, picture->texture, sx, sy, sw, sh, at_x(ui, x), at_y(ui, y), w, h, tint, 255);
+}
+
+void r3_ui_draw_frame(r3_ui *ui, const r3_ui_frame *frame, int x, int y, int width, int height)
+{
+    if (frame) emit_frame(ui, frame, at_x(ui, x), at_y(ui, y), (int64_t)width * ui->unit, (int64_t)height * ui->unit, px(ui), 255, 1);
 }
 
 int r3_ui_checkbox(r3_ui *ui, const char *label, int *value)
@@ -1155,8 +1326,14 @@ int r3_ui_checkbox(r3_ui *ui, const char *label, int *value)
     if (w.focused && (ui->nav & R3_UI_NAV_LEFT)) *value = 0;
     if (w.focused && (ui->nav & R3_UI_NAV_RIGHT)) *value = 1;
     int box = row_height(ui) < w.h ? row_height(ui) : w.h, by = middle(ui, &w, box);
-    emit_rect(ui, w.x, by, box, box, lit(ui, &w) ? s->widget_hot : s->widget, 255);
-    if (*value) emit_rect(ui, w.x + 3 * k, by + 3 * k, box - 6 * k, box - 6 * k, s->accent, 255);
+    surface(ui, lit(ui, &w) ? SKIN(ui, widget_hot) : SKIN(ui, widget), w.x, by, box, box,
+            lit(ui, &w) ? s->widget_hot : s->widget, 255, 255);
+    int sx, sy, cw, ch;
+    if (*value && s->skin && picture_rect(&s->skin->check, &sx, &sy, &cw, &ch)) { /* the tick, in the middle */
+        int64_t tw = (int64_t)cw * k, th = (int64_t)ch * k;
+        emit_picture(ui, &s->skin->check, w.x + half(ui, box - tw), by + half(ui, box - th), tw, th, 0xFFFF, 255);
+    } else if (*value)
+        emit_rect(ui, w.x + 3 * k, by + 3 * k, box - 6 * k, box - 6 * k, s->accent, 255);
     widget_text(ui, (int64_t)w.x + box + 2 * s->padding * k, middle(ui, &w, body_line(ui) * k), s->text, label,
                 visible_length(label), (int64_t)w.x + w.w);
     draw_focus(ui, &w);
@@ -1188,8 +1365,9 @@ static int slider(r3_ui *ui, const char *label, float *value, float min, float m
     if (w.focused && (ui->nav & R3_UI_NAV_RIGHT)) *value += step;
     if (min <= max) *value = *value < min ? min : *value > max ? max : *value;
     float t = range != 0.0f ? (*value - min) / range : 0.0f;
-    emit_rect(ui, w.x, w.y, w.w, w.h, lit(ui, &w) ? s->widget_hot : s->widget, 255);
-    emit_rect(ui, w.x, w.y, filled(ui, w.w, t), w.h, s->accent, 160);
+    surface(ui, lit(ui, &w) ? SKIN(ui, widget_hot) : SKIN(ui, widget), w.x, w.y, w.w, w.h,
+            lit(ui, &w) ? s->widget_hot : s->widget, 255, 255);
+    surface(ui, SKIN(ui, fill), w.x, w.y, filled(ui, w.w, t), w.h, s->accent, 160, 255);
     char text[R3_UI_FORMAT_BYTES];
     int n = whole ? snprintf(text, sizeof text, "%.*s: %.0f", (int)visible_length(label), label, (double)*value)
                   : snprintf(text, sizeof text, "%.*s: %.2f", (int)visible_length(label), label, (double)*value);
@@ -1238,7 +1416,8 @@ int r3_ui_choice(r3_ui *ui, const char *label, const char *const *options, int c
         if (w.focused && (ui->nav & R3_UI_NAV_LEFT)) i--;
         if (w.focused && (ui->nav & R3_UI_NAV_RIGHT)) i++;
         *index = i < 0 ? 0 : i >= count ? count - 1 : i;
-        emit_rect(ui, w.x, w.y, w.w, w.h, lit(ui, &w) ? s->widget_hot : s->widget, 255);
+        surface(ui, lit(ui, &w) ? SKIN(ui, widget_hot) : SKIN(ui, widget), w.x, w.y, w.w, w.h,
+                lit(ui, &w) ? s->widget_hot : s->widget, 255, 255);
         widget_text(ui, (int64_t)w.x + s->padding * 2 * k, middle(ui, &w, body_line(ui) * k), s->text, label,
                     visible_length(label), value_x);
         int ay = middle(ui, &w, 5 * k), left = value_x + s->padding * k, right = w.x + w.w - s->padding * k - 3 * k;
@@ -1247,7 +1426,8 @@ int r3_ui_choice(r3_ui *ui, const char *label, const char *const *options, int c
         const char *option = options[*index] ? options[*index] : "";
         centred_text(ui, &w, left + 3 * k, right, s->text, option, strlen(option));
     } else {
-        emit_rect(ui, w.x, w.y, w.w, w.h, lit(ui, &w) ? s->widget_hot : s->widget, 255);
+        surface(ui, lit(ui, &w) ? SKIN(ui, widget_hot) : SKIN(ui, widget), w.x, w.y, w.w, w.h,
+                lit(ui, &w) ? s->widget_hot : s->widget, 255, 255);
         widget_text(ui, (int64_t)w.x + s->padding * 2 * k, middle(ui, &w, body_line(ui) * k), s->text, label,
                     visible_length(label), (int64_t)w.x + w.w);
     }
@@ -1274,8 +1454,9 @@ int r3_ui_tabs(r3_ui *ui, const char *const *labels, int count, int *selected)
     *selected = i;
     for (int c = 0; c < count; c++) {
         const widget *w = &cells[c];
-        emit_rect(ui, w->x, w->y, w->w, w->h, c == i ? s->title : w->hovered ? s->widget_hot : s->widget, 255);
-        if (c == i) emit_rect(ui, w->x, w->y + w->h - 2 * k, w->w, 2 * k, s->accent, 255);
+        const r3_ui_frame *frame = c == i ? SKIN(ui, selected) : w->hovered ? SKIN(ui, widget_hot) : SKIN(ui, widget);
+        surface(ui, frame, w->x, w->y, w->w, w->h, c == i ? s->title : w->hovered ? s->widget_hot : s->widget, 255, 255);
+        if (c == i && !frame) emit_rect(ui, w->x, w->y + w->h - 2 * k, w->w, 2 * k, s->accent, 255);
         const char *label = labels[c] ? labels[c] : "";
         centred_text(ui, w, w->x, (int64_t)w->x + w->w, c == i ? s->title_text : s->text_dim, label, visible_length(label));
     }
@@ -1287,8 +1468,8 @@ void r3_ui_progress(r3_ui *ui, float fraction)
     int bar = (body_line(ui) / 2 + 2) * px(ui);
     widget w = place(ui, NULL, bar, 0, 0);
     int y = middle(ui, &w, bar);
-    emit_rect(ui, w.x, y, w.w, bar, ui->style.widget, 255);
-    emit_rect(ui, w.x, y, filled(ui, w.w, fraction), bar, ui->style.accent, 255);
+    surface(ui, SKIN(ui, widget), w.x, y, w.w, bar, ui->style.widget, 255, 255);
+    surface(ui, SKIN(ui, fill), w.x, y, filled(ui, w.w, fraction), bar, ui->style.accent, 255, 255);
 }
 
 void r3_ui_separator(r3_ui *ui)
