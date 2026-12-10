@@ -365,6 +365,22 @@ static int32_t fog_amount(float w, float scale, float offset) /* 16.16, 0..256 *
     return (int32_t)(amount * FIXED_ONE);
 }
 
+/* A 16.16 texture coordinate from a float. C leaves converting a value outside int32_t's range undefined (x86 gives
+   INT32_MIN, ARM and WebAssembly saturate), and a span seen nearly edge-on reaches it, where 1 / w is all but 0. So
+   it is clamped first, to +-2^30, where the difference of two still fits; NaN gives 0. */
+static int32_t to_fixed(float x)
+{
+    if (x >= 1073741824.0f) return 1073741823;
+    if (x <= -1073741824.0f) return -1073741823;
+    return x == x ? (int32_t)x : 0;
+}
+
+/* A depth from a float the same way: 0 up to the largest float below 2^32 */
+static uint32_t to_depth(float x)
+{
+    return x > 0.0f ? (x < 4294967040.0f ? (uint32_t)x : 4294967040u) : 0u;
+}
+
 /* The pixel moved amount / 256 (0..256) of the way to the fog, in 32 steps: the ordered dither threshold (0..255)
    rounds the amount, so the steps blend into each other instead of showing as bands. Blending all three channels
    in one spread multiply costs half of doing them one by one. */
@@ -472,10 +488,18 @@ static void project_attributes(const r3_clip_vertex *c, screen_vertex *s, int at
 
 static int clamp_int(int value, int low, int high) { return value < low ? low : value > high ? high : value; }
 
-/* (int)ceilf(f) without the library call: truncate, then step up if that went down. Out of range it gives what the
-   conversion gives (the callers clamp). */
+/* The callers clamp what these give to the screen, so a value beyond +-2^30 may stand at +-2^30. It must: C leaves
+   converting a float outside int's range undefined (x86 gives INT_MIN, ARM and WebAssembly saturate), and a vertex
+   close to the eye plane lands that far out. NaN gives 0. */
+static float in_int_range(float f)
+{
+    return f > -1073741824.0f ? (f < 1073741824.0f ? f : 1073741824.0f) : f == f ? -1073741824.0f : 0.0f;
+}
+
+/* (int)ceilf(f) without the library call: truncate, then step up if that went down */
 static int ceil_int(float f)
 {
+    f = in_int_range(f);
     int i = (int)f;
     return i + ((float)i < f);
 }
@@ -483,20 +507,21 @@ static int ceil_int(float f)
 /* (int)floorf(f), the same way */
 static int floor_int(float f)
 {
+    f = in_int_range(f);
     int i = (int)f;
     return i - ((float)i > f);
 }
 
 static uint32_t depth_at(const r3_context *ctx, const float *base, const float *dx, const float *dy, float px, float py)
 {
-    return (uint32_t)((base[ATTR_INV_W] + dx[ATTR_INV_W] * px + dy[ATTR_INV_W] * py) * ctx->depth_scale);
+    return to_depth((base[ATTR_INV_W] + dx[ATTR_INV_W] * px + dy[ATTR_INV_W] * py) * ctx->depth_scale);
 }
 
 static void stencil_span(r3_context *ctx, int y, int x_begin, int x_end,
                          const float *base, const float *dx, const float *dy, int delta)
 {
     uint32_t depth_value = depth_at(ctx, base, dx, dy, x_begin + 0.5f, y + 0.5f);
-    int32_t depth_step = (int32_t)(dx[ATTR_INV_W] * ctx->depth_scale);
+    int32_t depth_step = to_fixed(dx[ATTR_INV_W] * ctx->depth_scale);
     int offset = y * ctx->width;
     uint16_t *depth = ctx->depth + offset;
     uint8_t *stencil = ctx->stencil + offset;
@@ -530,10 +555,10 @@ static void span_setup(const r3_context *ctx, const float *dx, const float *dy, 
     const uint32_t width_bits = rs->texture->width_bits, height_bits = rs->texture->height_bits;
     const int opaque = rs->blend == R3_BLEND_OPAQUE && (rs->alpha_cut == 0 || !rs->texture->alpha); /* no cut */
     const r3_normal_map *normal_map = rs->normal_map;
-    k->r_step = (int32_t)(dx[ATTR_R] * FIXED_ONE);
-    k->g_step = (int32_t)(dx[ATTR_G] * FIXED_ONE);
-    k->b_step = (int32_t)(dx[ATTR_B] * FIXED_ONE);
-    k->depth_step = (int32_t)(dx[ATTR_INV_W] * ctx->depth_scale);
+    k->r_step = to_fixed(dx[ATTR_R] * FIXED_ONE);
+    k->g_step = to_fixed(dx[ATTR_G] * FIXED_ONE);
+    k->b_step = to_fixed(dx[ATTR_B] * FIXED_ONE);
+    k->depth_step = to_fixed(dx[ATTR_INV_W] * ctx->depth_scale);
     k->texture_u_mask = (1u << width_bits) - 1;
     k->texture_v_mask = (1u << height_bits) - 1;
     k->lightmap_u_mask = (1u << rs->lightmap->width_bits) - 1;
@@ -547,11 +572,11 @@ static void span_setup(const r3_context *ctx, const float *dx, const float *dy, 
         k->normal_v_shift = 16 + height_bits - normal_map->height_bits;
         k->normal_u_mask = (1u << normal_map->width_bits) - 1;
         k->normal_v_mask = (1u << normal_map->height_bits) - 1;
-        k->dr_step = (int32_t)(dx[ATTR_DIFFUSE_R] * FIXED_ONE);
-        k->dg_step = (int32_t)(dx[ATTR_DIFFUSE_G] * FIXED_ONE);
-        k->db_step = (int32_t)(dx[ATTR_DIFFUSE_B] * FIXED_ONE);
-        k->su_step = (int32_t)(dx[ATTR_SLOPE_U] * FIXED_ONE);
-        k->sv_step = (int32_t)(dx[ATTR_SLOPE_V] * FIXED_ONE);
+        k->dr_step = to_fixed(dx[ATTR_DIFFUSE_R] * FIXED_ONE);
+        k->dg_step = to_fixed(dx[ATTR_DIFFUSE_G] * FIXED_ONE);
+        k->db_step = to_fixed(dx[ATTR_DIFFUSE_B] * FIXED_ONE);
+        k->su_step = to_fixed(dx[ATTR_SLOPE_U] * FIXED_ONE);
+        k->sv_step = to_fixed(dx[ATTR_SLOPE_V] * FIXED_ONE);
     }
     /* how the mip level's "down" terms change along a row (see shaded_span) */
     k->down_u_step = dy[ATTR_U] * dx[ATTR_INV_W] - dx[ATTR_U] * dy[ATTR_INV_W];
@@ -574,9 +599,9 @@ R3_FORCE_INLINE void shaded_span(r3_context *ctx, int y, int x_begin, int x_end,
     float lu_over_w = base[ATTR_LIGHTMAP_U] + dx[ATTR_LIGHTMAP_U] * px + dy[ATTR_LIGHTMAP_U] * py;
     float lv_over_w = base[ATTR_LIGHTMAP_V] + dx[ATTR_LIGHTMAP_V] * px + dy[ATTR_LIGHTMAP_V] * py;
 
-    int32_t r = (int32_t)((base[ATTR_R] + dx[ATTR_R] * px + dy[ATTR_R] * py) * FIXED_ONE);
-    int32_t g = (int32_t)((base[ATTR_G] + dx[ATTR_G] * px + dy[ATTR_G] * py) * FIXED_ONE);
-    int32_t b = (int32_t)((base[ATTR_B] + dx[ATTR_B] * px + dy[ATTR_B] * py) * FIXED_ONE);
+    int32_t r = to_fixed((base[ATTR_R] + dx[ATTR_R] * px + dy[ATTR_R] * py) * FIXED_ONE);
+    int32_t g = to_fixed((base[ATTR_G] + dx[ATTR_G] * px + dy[ATTR_G] * py) * FIXED_ONE);
+    int32_t b = to_fixed((base[ATTR_B] + dx[ATTR_B] * px + dy[ATTR_B] * py) * FIXED_ONE);
     const int32_t r_step = k->r_step, g_step = k->g_step, b_step = k->b_step;
 
     uint32_t depth_value = depth_at(ctx, base, dx, dy, px, py);
@@ -611,7 +636,7 @@ R3_FORCE_INLINE void shaded_span(r3_context *ctx, int y, int x_begin, int x_end,
     if (normal_map) {
         normals = normal_map->xyz;
         normal_width_bits = normal_map->width_bits;
-#define START(attr) (int32_t)((base[attr] + dx[attr] * px + dy[attr] * py) * FIXED_ONE)
+#define START(attr) to_fixed((base[attr] + dx[attr] * px + dy[attr] * py) * FIXED_ONE)
         dr = START(ATTR_DIFFUSE_R); dg = START(ATTR_DIFFUSE_G); db = START(ATTR_DIFFUSE_B);
         su = START(ATTR_SLOPE_U); sv = START(ATTR_SLOPE_V);
 #undef START
@@ -632,8 +657,8 @@ R3_FORCE_INLINE void shaded_span(r3_context *ctx, int y, int x_begin, int x_end,
     const uint16_t *span_start = color;
 
     float w = 1.0f / inv_w;
-    int32_t u = (int32_t)(u_over_w * w * FIXED_ONE), v = (int32_t)(v_over_w * w * FIXED_ONE);
-    int32_t lu = (int32_t)(lu_over_w * w * FIXED_ONE), lv = (int32_t)(lv_over_w * w * FIXED_ONE);
+    int32_t u = to_fixed(u_over_w * w * FIXED_ONE), v = to_fixed(v_over_w * w * FIXED_ONE);
+    int32_t lu = to_fixed(lu_over_w * w * FIXED_ONE), lv = to_fixed(lv_over_w * w * FIXED_ONE);
 
     /* u and v count texels of the mip level in use (16.16), so the lookup below stays a shift by 16; the scales
        take the base level's coordinates to that level's */
@@ -688,8 +713,8 @@ R3_FORCE_INLINE void shaded_span(r3_context *ctx, int y, int x_begin, int x_end,
                 texture_v_mask = m->v_mask;
                 u_scale = m->u_scale;
                 v_scale = m->v_scale;
-                u = (int32_t)(u_over_w * w * u_scale);
-                v = (int32_t)(v_over_w * w * v_scale);
+                u = to_fixed(u_over_w * w * u_scale);
+                v = to_fixed(v_over_w * w * v_scale);
                 normal_level = -1; /* the normal map's shifts depend on the texture level too */
             }
             if (normals && normal != normal_level) {
@@ -713,11 +738,11 @@ R3_FORCE_INLINE void shaded_span(r3_context *ctx, int y, int x_begin, int x_end,
             lv_over_w += dx[ATTR_LIGHTMAP_V] * n;
         }
         w = 1.0f / (inv_w > 1e-6f ? inv_w : 1e-6f);
-        int32_t u_next = (int32_t)(u_over_w * w * u_scale), v_next = (int32_t)(v_over_w * w * v_scale);
+        int32_t u_next = to_fixed(u_over_w * w * u_scale), v_next = to_fixed(v_over_w * w * v_scale);
         int32_t lu_next = 0, lv_next = 0, fog_next = 0;
         if (lightmapped) {
-            lu_next = (int32_t)(lu_over_w * w * FIXED_ONE);
-            lv_next = (int32_t)(lv_over_w * w * FIXED_ONE);
+            lu_next = to_fixed(lu_over_w * w * FIXED_ONE);
+            lv_next = to_fixed(lv_over_w * w * FIXED_ONE);
         }
         if (fogged) fog_next = fog_amount(w, rs->fog_scale, rs->fog_offset);
         int32_t u_step = 0, v_step = 0, lu_step = 0, lv_step = 0;
@@ -2208,7 +2233,7 @@ static int line_hidden(const r3_context *ctx, size_t index, int x, int y, float 
         there = there < f->lowest ? f->lowest : there > f->highest ? f->highest : there; /* NaN stays NaN */
         if (there > tested) tested = there;
     }
-    uint32_t z = (uint32_t)(tested * ctx->depth_scale) >> DEPTH_SHIFT;
+    uint32_t z = to_depth(tested * ctx->depth_scale) >> DEPTH_SHIFT;
     return z + (z >> 7) + 1 < ctx->depth[index];
 }
 
@@ -2218,7 +2243,7 @@ static void line_pixel(r3_context *ctx, const line_state *ls, int x, int y, floa
     size_t index = (size_t)y * (size_t)ctx->width + (size_t)x;
     if (ls->depth_tested) {
         if (line_hidden(ctx, index, x, y, inv_w, faces, face_count)) return;
-        uint32_t own = (uint32_t)(inv_w * ctx->depth_scale) >> DEPTH_SHIFT;
+        uint32_t own = to_depth(inv_w * ctx->depth_scale) >> DEPTH_SHIFT;
         if (ls->blend == R3_BLEND_OPAQUE && own > ctx->depth[index]) ctx->depth[index] = (uint16_t)own;
     }
     int threshold = dither[(y + (int)(ls->phase >> 2)) & 3][(x + (int)ls->phase) & 3];
