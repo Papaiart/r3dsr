@@ -224,6 +224,141 @@ static void test_shadows_not_cut(void)
     CHECK(!memcmp(stencil, stencil_b, sizeof stencil), "a far plane leaves shadow volumes whole");
 }
 
+static void test_shadow_camera_inside(void)
+{
+    /* A box behind the camera, lit from behind it by a point light: its shadow volume runs through the camera onto
+       a wall in front. Seen from inside the volume, the wall is in shadow where the volume meets it (|x| and |y|
+       up to 5.5, from the light at z = 6 past the box's near face at z = 4, half a size 1 at distance 2) and lit
+       beside it. */
+    r3_mesh box = make_box();
+    r3_mat4 model = r3_mat4_translation(0.0f, 0.0f, 3.0f);
+    r3_vertex wall[4];
+    const r3_vec3 corners[4] = { { -20, -20, -5 }, { 20, -20, -5 }, { 20, 20, -5 }, { -20, 20, -5 } };
+    for (int i = 0; i < 4; i++) {
+        memset(&wall[i], 0, sizeof wall[i]);
+        wall[i].position = corners[i];
+        wall[i].normal = r3_vec3_make(0, 0, 1);
+    }
+    r3_mesh wall_mesh = mesh_of(wall, quad_indices, 4, 2);
+    r3_mat4 identity = r3_mat4_identity();
+    r3_light light;
+    memset(&light, 0, sizeof light);
+    light.type = R3_LIGHT_POINT;
+    light.position = r3_vec3_make(0.0f, 0.0f, 6.0f);
+    light.range = 30.0f;
+    reset(&ctx, color, depth, stencil, scratch);
+    r3_draw_mesh(&ctx, &wall_mesh, &identity);
+    r3_draw_shadow_volume(&ctx, &box, &model, &light, 30.0f);
+    /* the wall at z = -5 spans x from -7.5 to 7.5 across the 96 columns (90 degrees up and down, 3 : 2) */
+    int wrong = 0, inside = 0;
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            float wx = ((x + 0.5f) / W * 2.0f - 1.0f) * 7.5f;
+            float wy = (1.0f - (y + 0.5f) / H * 2.0f) * 5.0f;
+            int expect = fabsf(wx) < 5.5f && fabsf(wy) < 5.5f;
+            if (fabsf(fabsf(wx) - 5.5f) < 0.2f) continue; /* the edge itself */
+            inside += expect;
+            wrong += (stencil[y * W + x] != 0) != expect;
+        }
+    CHECK(inside > 1000 && wrong == 0, "seen from inside its volume, the shadow falls where it should (%d of %d wrong)",
+          wrong, inside);
+}
+
+/* whether the segment from a to b passes through the box lo..hi (slabs) */
+static int segment_hits_box(r3_vec3 a, r3_vec3 b, r3_vec3 lo, r3_vec3 hi)
+{
+    float t0 = 0.0f, t1 = 1.0f;
+    const float pa[3] = { a.x, a.y, a.z }, pb[3] = { b.x, b.y, b.z }, l[3] = { lo.x, lo.y, lo.z }, h[3] = { hi.x, hi.y, hi.z };
+    for (int k = 0; k < 3; k++) {
+        float d = pb[k] - pa[k];
+        if (fabsf(d) < 1e-9f) {
+            if (pa[k] < l[k] || pa[k] > h[k]) return 0;
+            continue;
+        }
+        float ta = (l[k] - pa[k]) / d, tb = (h[k] - pa[k]) / d;
+        if (ta > tb) { float t = ta; ta = tb; tb = t; }
+        if (ta > t0) t0 = ta;
+        if (tb < t1) t1 = tb;
+        if (t0 > t1) return 0;
+    }
+    return 1;
+}
+
+/* A third-person view: a post stands on a floor, a lantern hangs just in front of it, and the camera looks down at
+   it from behind and above, inside the post's shadow. Every floor pixel is checked against a ray to the light, but
+   for those along the shadow's edges and those further from the light than near: the pixels wrong out of those
+   checked, with the volume pushed out by the given length. */
+static int beside_caster_wrong(float extrusion, float near, int *checked_out, int *shadowed_out)
+{
+    r3_mesh box = make_box();
+    const r3_vec3 half = { 0.3f, 0.7f, 0.3f }, centre = { 0.0f, 0.7f, 0.0f };
+    r3_mat4 place = r3_mat4_translation(centre.x, centre.y, centre.z), size = r3_mat4_scale(half.x, half.y, half.z);
+    r3_mat4 model = r3_mat4_multiply(&place, &size);
+    r3_vertex ground[4];
+    const r3_vec3 corners[4] = { { -30, 0, 30 }, { 30, 0, 30 }, { 30, 0, -30 }, { -30, 0, -30 } };
+    for (int i = 0; i < 4; i++) {
+        memset(&ground[i], 0, sizeof ground[i]);
+        ground[i].position = corners[i];
+        ground[i].normal = r3_vec3_make(0, 1, 0);
+    }
+    r3_mesh ground_mesh = mesh_of(ground, quad_indices, 4, 2);
+    r3_mat4 identity = r3_mat4_identity();
+    r3_light light;
+    memset(&light, 0, sizeof light);
+    light.type = R3_LIGHT_POINT;
+    light.position = r3_vec3_make(0.2f, 1.0f, -0.45f);
+    light.range = 8.0f;
+    const r3_vec3 eye = { 0.6f, 3.1f, 5.2f }, target = { 0.0f, 0.9f, -1.5f }, up = { 0, 1, 0 };
+    const float fov = 70.0f * PI / 180.0f;
+    r3_init(&ctx, W, H, color, depth, stencil, scratch, 64);
+    r3_mat4 view = r3_mat4_look_at(eye, target, up);
+    r3_set_camera(&ctx, &view, fov, 0.1f);
+    ctx.ambient = r3_vec3_make(1.0f, 1.0f, 1.0f);
+    r3_clear(&ctx, CLEAR);
+    r3_draw_mesh(&ctx, &ground_mesh, &identity);
+    r3_draw_mesh(&ctx, &box, &model);
+    r3_draw_shadow_volume(&ctx, &box, &model, &light, extrusion);
+
+    r3_vec3 f = r3_vec3_normalize(r3_vec3_make(target.x - eye.x, target.y - eye.y, target.z - eye.z));
+    r3_vec3 r = r3_vec3_normalize(r3_vec3_make(f.y * up.z - f.z * up.y, f.z * up.x - f.x * up.z, f.x * up.y - f.y * up.x));
+    r3_vec3 u = r3_vec3_make(r.y * f.z - r.z * f.y, r.z * f.x - r.x * f.z, r.x * f.y - r.y * f.x);
+    float t = tanf(fov / 2.0f), aspect = (float)W / (float)H;
+    const r3_vec3 lo_in = { -0.25f, 0.05f, -0.25f }, hi_in = { 0.25f, 1.35f, 0.25f };
+    const r3_vec3 lo_out = { -0.36f, -0.06f, -0.36f }, hi_out = { 0.36f, 1.46f, 0.36f };
+    int wrong = 0, checked = 0, shadowed = 0;
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            float sx = ((x + 0.5f) / W * 2.0f - 1.0f) * t * aspect, sy = (1.0f - (y + 0.5f) / H * 2.0f) * t;
+            r3_vec3 d = r3_vec3_make(f.x + r.x * sx + u.x * sy, f.y + r.y * sx + u.y * sy, f.z + r.z * sx + u.z * sy);
+            if (d.y >= -1e-4f) continue;                          /* no floor this way */
+            float k = -eye.y / d.y;
+            r3_vec3 p = r3_vec3_make(eye.x + d.x * k, 0.0f, eye.z + d.z * k);
+            if (segment_hits_box(eye, p, lo_out, hi_out)) continue; /* the post itself, or its outline */
+            if (fabsf(p.x) > 29.0f || fabsf(p.z) > 29.0f) continue;
+            r3_vec3 to = r3_vec3_make(p.x - light.position.x, p.y - light.position.y, p.z - light.position.z);
+            if (sqrtf(to.x * to.x + to.y * to.y + to.z * to.z) > near) continue;
+            int surely = segment_hits_box(p, light.position, lo_in, hi_in);
+            if (surely != segment_hits_box(p, light.position, lo_out, hi_out)) continue; /* along an edge */
+            checked++;
+            shadowed += surely;
+            wrong += (stencil[y * W + x] != 0) != surely;
+        }
+    *checked_out = checked;
+    *shadowed_out = shadowed;
+    return wrong;
+}
+
+static void test_shadow_light_beside_caster(void)
+{
+    /* The volume ends in a flat cap between its corners pushed out by the extrusion; with the light this close to
+       the post the cap cuts across the floor long before that length (a third of the floor shadow is missing at
+       8, the light's range), so the caller pushes it a few times as far. */
+    int checked, shadowed, wrong = beside_caster_wrong(24.0f, 7.0f, &checked, &shadowed);
+    CHECK(checked > 2000 && shadowed > 500 && wrong == 0,
+          "a light beside the caster, the camera in its shadow: %d of %d floor pixels wrong (%d shadowed)", wrong,
+          checked, shadowed);
+}
+
 static uint32_t seed = 12345u;
 static float rnd(float low, float high)
 {
@@ -495,6 +630,8 @@ int main(int argc, char **argv)
     test_far_plane();
     test_lines_and_sprites();
     test_shadows_not_cut();
+    test_shadow_camera_inside();
+    test_shadow_light_beside_caster();
     test_bounds();
     test_no_bounds_no_skip();
     test_culling_draws_the_same();

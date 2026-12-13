@@ -256,8 +256,11 @@ void r3_prepare_mesh(const r3_context *ctx, const r3_mesh *mesh, const r3_mat4 *
    does not matter. mesh->lighting itself is ignored here, so baking again is always fresh. */
 void r3_mesh_bake_lighting(const r3_context *ctx, const r3_mesh *mesh, const r3_mat4 *model, r3_vertex_light *lighting);
 void r3_draw_prepared_mesh(r3_context *ctx, const r3_mesh *mesh, const r3_clip_vertex *vertices);
-/* Shadow volumes count in the stencil the z-pass way: the shadows are wrong while the camera is inside a volume or
-   the near plane cuts one. r3_apply_shadows does nothing to a context without a stencil buffer. */
+/* Shadow volumes count in the stencil where they are behind the surface (z-fail), so the shadows stay right with the
+   camera inside a volume or the near plane cutting one. Every vertex is pushed away from the light by extrusion, and
+   the volume ends in a flat cap between those points: it must reach past every surface the shadow falls on. With a
+   point light close to big triangles the cap cuts across well before that length, so give a point light a few
+   times the reach it should shadow. r3_apply_shadows does nothing to a context without a stencil buffer. */
 void r3_draw_shadow_volume(r3_context *ctx, const r3_mesh *mesh, const r3_mat4 *model, const r3_light *light, float extrusion);
 void r3_apply_shadows(r3_context *ctx);
 
