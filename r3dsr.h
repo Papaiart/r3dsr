@@ -263,6 +263,12 @@ void r3_draw_prepared_mesh(r3_context *ctx, const r3_mesh *mesh, const r3_clip_v
    times the reach it should shadow. r3_apply_shadows does nothing to a context without a stencil buffer. */
 void r3_draw_shadow_volume(r3_context *ctx, const r3_mesh *mesh, const r3_mat4 *model, const r3_light *light, float extrusion);
 void r3_apply_shadows(r3_context *ctx);
+/* r3_apply_shadows for the volumes of one light (ctx->lights[light]): draw that light's volumes, apply them, then the
+   next light's. A shadowed pixel loses only what that light gives it there, shadow_brightness's share of it: the
+   pixel's place and facing come back from the depth buffer, and every light is weighed there as the vertices are
+   lit (faded with distance, times the facing, the ambient light added, at most full white). So a shadow does not
+   darken past its light's reach, nor where other lights outshine it. An index that is no light: r3_apply_shadows. */
+void r3_apply_light_shadow(r3_context *ctx, int light);
 
 /* 2D: a rectangle in pixels, clipped to the buffer, over whatever is there (no depth). alpha 255 = solid. */
 void r3_fill_rect(r3_context *ctx, int x, int y, int width, int height, uint16_t color, uint8_t alpha);

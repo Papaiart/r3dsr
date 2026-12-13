@@ -1504,6 +1504,119 @@ void r3_apply_shadows(r3_context *ctx)
     }
 }
 
+/* The world place of the surface at pixel (x, y) from its depth (not 0). */
+static r3_vec3 place_of_pixel(const r3_context *ctx, const r3_mat4 *to_world, int x, int y, uint16_t depth)
+{
+    float w = ctx->depth_scale / (float)(1 << DEPTH_SHIFT) / (float)depth;
+    float view_x = (((float)x + 0.5f) - ctx->half_width) / (ctx->half_width * ctx->projection_x);
+    float view_y = (ctx->half_height - ((float)y + 0.5f)) / (ctx->half_height * ctx->projection_y);
+    return transform_point(to_world, r3_vec3_make(view_x * w, view_y * w, -w));
+}
+
+/* From the pixel at (x, y) two pixels along (dx, dy), to whichever side the surface goes on more smoothly (the
+   nearer depth, so as not to step over an edge onto another surface). 0 if neither side has a surface. */
+#define NORMAL_SPAN 2
+static int surface_step(const r3_context *ctx, const r3_mat4 *to_world, int x, int y, int dx, int dy, r3_vec3 place,
+                        r3_vec3 *step)
+{
+    uint16_t own = ctx->depth[(size_t)y * (size_t)ctx->width + (size_t)x];
+    int best = -1, best_gap = 0;
+    for (int side = 1; side >= -1; side -= 2) {
+        int nx = x + dx * side * NORMAL_SPAN, ny = y + dy * side * NORMAL_SPAN;
+        if (nx < 0 || nx >= ctx->width || ny < ctx->band_begin || ny >= ctx->band_end) continue;
+        uint16_t d = ctx->depth[(size_t)ny * (size_t)ctx->width + (size_t)nx];
+        if (!d) continue;
+        int gap = d > own ? d - own : own - d;
+        if (best < 0 || gap < best_gap) {
+            best = side;
+            best_gap = gap;
+        }
+    }
+    if (best < 0) return 0;
+    int nx = x + dx * best * NORMAL_SPAN, ny = y + dy * best * NORMAL_SPAN;
+    r3_vec3 other = place_of_pixel(ctx, to_world, nx, ny, ctx->depth[(size_t)ny * (size_t)ctx->width + (size_t)nx]);
+    *step = scale(sub(other, place), (float)best);
+    return 1;
+}
+
+/* One light's shadow: the pixels its volumes marked lose what that light gives them, as far as can be told from
+   the depth buffer. The pixel's place comes back from its depth, the surface's facing from the places of the pixels
+   around it; every light's share there is worked out as light_vertex works it out (faded with distance, times the
+   facing), the ambient light is added, and each channel is darkened from min(1, all) to
+   min(1, all - darkness * this light's share). A pixel past the light's reach, or lit mostly by other lights,
+   keeps (nearly) its colour; one lit by this light alone darkens as r3_apply_shadows would darken it. */
+void r3_apply_light_shadow(r3_context *ctx, int light_index)
+{
+    if (!ctx->stencil) return;
+    if (light_index < 0 || light_index >= ctx->light_count) {
+        r3_apply_shadows(ctx);
+        return;
+    }
+    const float darkness = 1.0f - (float)ctx->shadow_brightness / 256.0f;
+    const r3_mat4 to_world = r3_mat4_inverse_affine(&ctx->view);
+    const r3_vec3 eye = r3_vec3_make(to_world.m[12], to_world.m[13], to_world.m[14]);
+    for (int y = ctx->band_begin; y < ctx->band_end; y++) {
+        uint16_t *color = ctx->color + (size_t)y * (size_t)ctx->width;
+        const uint16_t *depth = ctx->depth + (size_t)y * (size_t)ctx->width;
+        uint8_t *stencil = ctx->stencil + (size_t)y * (size_t)ctx->width;
+        for (int x = 0; x < ctx->width; x++) {
+            if (!stencil[x]) continue;
+            stencil[x] = 0;
+            if (!depth[x]) continue; /* no surface */
+            r3_vec3 place = place_of_pixel(ctx, &to_world, x, y, depth[x]);
+            /* the facing: across the two steps, turned towards the eye; unknown (every light counts fully) where
+               the pixels around have no surface */
+            r3_vec3 along, down, normal = r3_vec3_make(0.0f, 0.0f, 0.0f);
+            int facing = 0;
+            if (surface_step(ctx, &to_world, x, y, 1, 0, place, &along) &&
+                surface_step(ctx, &to_world, x, y, 0, 1, place, &down)) {
+                r3_vec3 n = cross(along, down);
+                float length = sqrtf(dot(n, n));
+                if (length > 0.0f) {
+                    normal = scale(n, 1.0f / length);
+                    if (dot(normal, sub(eye, place)) < 0.0f) normal = scale(normal, -1.0f);
+                    facing = 1;
+                }
+            }
+            r3_vec3 all = ctx->ambient, own = r3_vec3_make(0.0f, 0.0f, 0.0f);
+            for (int i = 0; i < ctx->light_count; i++) {
+                const r3_light *light = &ctx->lights[i];
+                float fade = 1.0f;
+                r3_vec3 to_light;
+                if (light->type == R3_LIGHT_POINT) {
+                    r3_vec3 delta = sub(light->position, place);
+                    float distance = sqrtf(dot(delta, delta));
+                    if (distance >= light->range || distance <= 0.0f) continue;
+                    to_light = scale(delta, 1.0f / distance);
+                    fade = 1.0f - distance / light->range;
+                    fade *= fade;
+                } else {
+                    to_light = scale(light->direction, -1.0f);
+                }
+                if (facing) {
+                    float lambert = dot(normal, to_light);
+                    if (lambert <= 0.0f) continue;
+                    fade *= lambert;
+                }
+                r3_vec3 gives = scale(light->color, fade);
+                all = add(all, gives);
+                if (i == light_index) own = gives;
+            }
+            float lit[3] = { all.x, all.y, all.z }, left[3] = { all.x - darkness * own.x, all.y - darkness * own.y,
+                                                                 all.z - darkness * own.z };
+            int keep[3];
+            for (int k = 0; k < 3; k++) {
+                float before = lit[k] < 1.0f ? lit[k] : 1.0f, after = left[k] < 1.0f ? left[k] : 1.0f;
+                if (after < 0.0f) after = 0.0f;
+                keep[k] = before > 0.0f ? (int)(after / before * 256.0f + 0.5f) : 256;
+            }
+            uint16_t c = color[x];
+            color[x] = (uint16_t)(((((c >> 11) * keep[0]) >> 8) << 11) | (((((c >> 5) & 63) * keep[1]) >> 8) << 5) |
+                                  (((c & 31) * keep[2]) >> 8));
+        }
+    }
+}
+
 /* what the pixel loop of one sprite needs */
 typedef struct {
     const uint16_t *texels;

@@ -359,6 +359,58 @@ static void test_shadow_light_beside_caster(void)
           checked, shadowed);
 }
 
+/* r3_apply_light_shadow: a white floor, every pixel marked as shadowed, one small point light over it at z = -5 */
+static int light_shadow_red(int x, int y) { return color[y * W + x] >> 11; }
+static int floor_red; /* the floor's red before the shadow (white, drawn as the rasterizer rounds it) */
+static void light_shadow_floor(int with_sun, int light)
+{
+    reset(&ctx, color, depth, stencil, scratch);
+    make_floor();
+    r3_mesh floor_mesh = mesh_of(floor_vertices, quad_indices, 4, 2);
+    r3_mat4 identity = r3_mat4_identity();
+    r3_draw_mesh(&ctx, &floor_mesh, &identity); /* full white */
+    floor_red = light_shadow_red(W / 2, H - 1);
+    memset(stencil, 1, sizeof stencil);
+    ctx.ambient = r3_vec3_make(0.1f, 0.1f, 0.1f);
+    ctx.shadow_brightness = 64; /* ShadowDarkness 0.75 */
+    memset(ctx.lights, 0, sizeof ctx.lights);
+    ctx.lights[0].type = R3_LIGHT_POINT;
+    ctx.lights[0].position = r3_vec3_make(0.0f, -0.9f, -5.0f);
+    ctx.lights[0].color = r3_vec3_make(1.0f, 1.0f, 1.0f);
+    ctx.lights[0].range = 1.0f;
+    ctx.light_count = 1;
+    if (with_sun) {
+        ctx.lights[1].type = R3_LIGHT_DIRECTIONAL;
+        ctx.lights[1].direction = r3_vec3_make(0.0f, -1.0f, 0.0f);
+        ctx.lights[1].color = r3_vec3_make(2.0f, 2.0f, 2.0f);
+        ctx.light_count = 2;
+    }
+    r3_apply_light_shadow(&ctx, light);
+}
+
+static void test_light_shadow(void)
+{
+    /* the floor's point under the light is at row floor_row(5) = 38.4; z = -8, past its reach, at row 36 */
+    const int under = (int)floor_row(5.0f), past = (int)floor_row(8.0f);
+    light_shadow_floor(0, 0);
+    int red = light_shadow_red(W / 2, under);
+    /* there the light gives about 0.98 of 1.08 in all, saturated to 1: 1 - 0.75 * 0.98 is left, about 8 of 31 */
+    CHECK(red >= 6 && red <= 11, "under the light its shadow takes its light (red %d of %d)", red, floor_red);
+    CHECK(light_shadow_red(W / 2, past) == floor_red, "past the light's reach its shadow darkens nothing (red %d)",
+          light_shadow_red(W / 2, past));
+    CHECK(light_shadow_red(5, under) == floor_red, "beside the light, out of its reach, nothing either (red %d)",
+          light_shadow_red(5, under));
+    int marked = 0;
+    for (int i = 0; i < W * H; i++) marked += stencil[i] != 0;
+    CHECK(marked == 0, "the stencil is cleared (%d left)", marked);
+    light_shadow_floor(1, 0);
+    CHECK(light_shadow_red(W / 2, under) == floor_red, "where a sun outshines the light, its shadow does not show (red %d)",
+          light_shadow_red(W / 2, under));
+    light_shadow_floor(0, 5);
+    CHECK(light_shadow_red(W / 2, past) == floor_red * 64 / 256, "no such light: every marked pixel darkens as r3_apply_shadows (red %d)",
+          light_shadow_red(W / 2, past));
+}
+
 static uint32_t seed = 12345u;
 static float rnd(float low, float high)
 {
@@ -632,6 +684,7 @@ int main(int argc, char **argv)
     test_shadows_not_cut();
     test_shadow_camera_inside();
     test_shadow_light_beside_caster();
+    test_light_shadow();
     test_bounds();
     test_no_bounds_no_skip();
     test_culling_draws_the_same();
